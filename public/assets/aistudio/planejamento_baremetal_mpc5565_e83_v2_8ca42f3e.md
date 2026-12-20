@@ -4,6 +4,20 @@ Este documento consolida o planejamento técnico revisado e auditado contra a do
 
 > **Nota de auditoria (verificação ponta a ponta):** todos os documentos citados acima foram obtidos diretamente do site da NXP e lidos por extração de texto real (não por resumo de modelo). `MPC5565RM.pdf` (Rev. 1.0), `MPC5565ACE.pdf` (Rev. 30/04/2013), `MPC5565.pdf` (Data Sheet, Rev. 3, 05/2012), `EB659.pdf` (Rev. 1, 11/2006) e `AN2831.pdf` (Rev. 0) confirmaram, com texto literal, todos os números deste plano que dependiam deles — RCHW, SRAM, eTPU_A, DSPI, errata `e652`, grades de velocidade. `AN2865.pdf` (4,6 MB) não pôde ser lido por completo por limitação de extração, mas sua seção B.3 confirma o padrão oficial de limpeza de SRAM por ECC via `stmw` cobrindo **todos os 32 GPRs** (`r0`–`r31`), não um subconjunto — vale conferir o `crt0.s` real contra esse padrão quando ele for escrito. `AN4209.pdf` foi lido por completo e revelou um problema real: ver correção na Fase 4.3.
 
+> **Revisão técnica (2026-12-20).** A auditoria acima conferiu números contra os documentos. Esta revisão conferiu se o plano **funciona**: registradores, unidades, ordem de inicialização e os fontes reais da AN4907 (eTPU1) e da AN4908 (demo oficial). Fontes: *MPC5565RM* Rev. 1.0 (extração de texto) e `AN4907SW/.../EngineControlSet/ETPU configuration` (imagem eTPU1 pré-compilada, com `etpu_report.html` e `*_auto.h`). Itens que bloqueiam, em ordem de gravidade:
+>
+> 1. **A ordem de TLB da Fase 2.3 derrubaria o boot.** O BAM já deixa a Flash na entrada 1 e a SRAM na 3 (RM, tabela do BAM). Reescrever a entrada 1 como SRAM troca a página de onde o código está executando. Além disso, 80 KB não é um `TSIZE` válido. Corrigido na Fase 2.3.
+> 2. **O `etpu_set.h` tem de vir da AN4907SW, não do eTPU Function Selector.** O Selector entrega as funções do *Set 2* (AN3768: `ENGINE_POSITION_CRANK`...), cuja API não é a das structs `crank_instance_t`/`crank_config_t` usadas aqui. A medição de "~5,07 KB" (revisão anterior) era desse *Set 2* e foi removida. A imagem AN4907 eTPU1 real ocupa **9172 B** dos 12288. Corrigido na Fase 3.1/3.2.
+> 3. **No eTPU1, `TCR1` = `f_sys`/2/prescaler.** `TCR1CS_DIV1` só existe no eTPU2, então a 80 MHz não há "1 tick = 1 µs" com prescaler 80. Todos os tempos do plano e do `etpu_init.c` saem com erro de 2×. Além disso, `FS_ETPU_TCR1_PRESCALER(80)` foi posto no `ECR`, cujos bits baixos são o `ETB` (base da tabela de entrada): o valor 79 moveria a tabela para fora da SCM. Corrigido na Fase 3.3.
+> 4. **O `KNOCK` não pode ficar num canal qualquer.** Só `eTPUA[26..31]` chegam ao eQADC (RM Tabela 6-132, `SIU_ETISR`). O `CRANK` com *angle mode* tem de estar no canal 0, o único com a lógica de ângulo no eTPU1. Os dois são **portões de hardware** da matriz de continuidade (Fase 1.4). Corrigido nas Fases 3.2 e 4.3.
+> 5. **Censura da Flash pode impedir o backup por JTAG.** Se a palavra em `0x00FF_FDE0` ≠ `0x55AA` com boot interno, o Nexus fica desligado (RM Tabela 13-16). Um módulo de série provavelmente está censurado. Corrigido na Fase 1.1.
+> 6. **`FLASH_BIUCR` não pode ser escrito executando da Flash** (RM 13.3.2.8), e o *reset* deixa o pior caso de *wait states*. Esse passo falta. Ver Fase 2.4.
+> 7. **O bloco de `CRANK` da Fase 3.3 estava errado em quase todos os campos:** razões fracionárias 100× menores que as da NXP, campo inexistente (`log_tooth_period`), *links* como máscara de bits em vez de números de canal empacotados, e *timeout* com unidade errada. Reescrito a partir do demo AN4908.
+>
+> **Itens que esta revisão confirmou como corretos:** o biquad de detonação da Fase 4.3. A medição numérica dos coeficientes Q15 dá pico em 6662 Hz, ganho 1,000 e Q de −3 dB = 3,50, exatamente o especificado. A ordem de bytes já está resolvida no OpenEMS: `src/engine/byte_order.h` e `make host-test-be` (qemu-ppc big-endian) vieram do porting GPEC2A e valem igual aqui.
+>
+> **O `etpu_init.c` deste repositório herda os erros 2, 3, 4 e 7 e tem outros.** Macros que não existem nos `*_auto.h` eTPU1 (`FS_ETPU_KNOCK_FM1_TRIGGER_MODE` → `..._FM1_MODE_TRIGGER`; `FS_ETPU_CAM_FM0_USE_TRANS_RISING`, `FS_ETPU_CAM_SYNC_CRANK`, `FS_ETPU_FUEL_STOP_ANGLE`, `FS_ETPU_TCR2_FILTER_BYPASS`, `FS_ETPU_TCR2_MODE_GATED_DIV8`). Campos que não existem: `stac_a/b` → `stacr_a/b`; `cam_config_t.angle_window_*`; `fuel_config_t.mode/minimum_*`; `spark_config_t.dwell_time/end_angle/...`; `knock_window_config_t.start_angle` → `angle_start`. Ângulos fora do ciclo: 120 dentes × 100 = **12000 ticks/720°**, e o arquivo usa 36000, 50000 e 72000. Ele não compila, nem descrito assim corrigiria o comportamento: precisa ser reescrito a partir de `etpu_gct.c` da AN4908, não remendado.
+
 ---
 
 ## Fase 1: Engenharia Reversa, Backup, Alimentação e Acesso JTAG (Bancada)
@@ -12,7 +26,8 @@ O primeiro passo é estabelecer comunicação segura com o silício **MPC5565 (e
 
 ### 1.1 Backup Completo (Full Dump)
 * Antes de apagar qualquer bloco da Flash interna (**2 MB com ECC** + *Shadow Block*), realize a leitura completa via modo **BAM (Boot Assist Module)** ou **JTAG**.
-* O *Shadow Block* contém as palavras de configuração de censura/segurança e calibração de fábrica; apagá-lo incorretamente pode bloquear o chip permanentemente.
+* O *Shadow Block* contém a **palavra de controle de censura** (base do *shadow row* + `0x1E0` = `0x00FF_FDE0`/`0x00FF_FDE2`) e a **senha do boot serial** (RM 13.4.2.6). Não há "calibração de fábrica" documentada nele; a calibração do motor da GM fica na Flash principal. **Nunca apague o *shadow row* sem regravar `0x55AA` em `0x00FF_FDE0`**: apagado (`0xFFFF`) equivale a "censurado".
+* **Portão antes do backup (censura):** pela Tabela 13-16 do RM, com `BOOTCFG = 00` (boot interno) e `0x00FF_FDE0` ≠ `0x55AA`, o chip sobe *Internal–Censored*: Flash habilitada para o núcleo, **Nexus desabilitado**. Um módulo de série tende a estar assim, e então a leitura por JTAG/Nexus da Fase 1.2 falha. Teste primeiro se o depurador consegue ler a Flash. Se não conseguir, o caminho é o boot serial do BAM (`BOOTCFG = 01`), que exige a senha de 64 bits gravada no *shadow row* (*Serial–Flash password*), ou uma rotina própria rodando no chip. Não planeje a Fase 1 inteira presumindo JTAG aberto.
 
 ### 1.2 Conexão JTAG / OnCE (14 Pinos)
 Localize os pads de depuração na PCB da E83 seguindo o padrão automotivo NXP de 14 pinos (*NXP AN3968* / padrão Lauterbach MPC5xxx):
@@ -31,7 +46,7 @@ Localize os pads de depuração na PCB da E83 seguindo o padrão automotivo NXP 
 * **Atenção elétrica:** Garanta resistores de *pull-up/pull-down* adequados (4,7 kΩ) em `JCOMP`, `TDI`, `TCK`, `TMS` e `RESET` caso a interface JTAG utilizada não os possua internamente.
 
 ### 1.3 Reguladores de Tensão (VRC) e Watchdog Externo (SBC)
-* **Reguladores Internos (`VRC33` / Core 1,5 V):** O MPC5565 controla transistores passivos externos para gerar a alimentação do núcleo (`VDD` 1,5 V) e I/O (`VDD33` 3,3 V). Verifique a estabilização dos limiares reais da Data Sheet (`VPOR15` para o POR de 1,5 V e `VVRC33REG` ≥ 3,0 V para o VRC) — o termo "LVI" não é usado pela NXP para este chip; ver correção com citação exata na Fase 2.4.
+* **Regulador Interno (`VRC33` → Core 1,5 V):** O controle de regulador do MPC5565 gera **só o 1,5 V do núcleo** (`VDD`): o pino `VRCCTL` comanda um transistor externo, alimentado por `VRC33`, que é *"the 3.3 V supply input pin for the on-chip 1.5 V regulator control circuit"* (RM 2.3.14). Os 3,3 V (`VRC33`, `VDD33`, `VDDSYN`) e os 5 V de I/O e do ADC vêm do regulador/SBC externo da placa. Por isso o SBC é o primeiro CI a mapear. Verifique a estabilização dos limiares reais da Data Sheet (`VPOR15` para o POR de 1,5 V e `VVRC33REG` ≥ 3,0 V para o VRC) — o termo "LVI" não é usado pela NXP para este chip; ver correção com citação exata na Fase 2.4.
 * **Watchdog Externo / System Basis Chip (SBC):** Centrais GM/Delco integram um CI regulador/supervisor de alimentação que exige um pulso periódico (*watchdog toggle* via GPIO ou frame SPI) logo nos primeiros milissegundos após o boot. Identifique esse pino/canal na matriz de continuidade para evitar que o SBC resete o MPC5565 ciclicamente (~50–200 ms).
 
 ### 1.4 Mapeamento de Continuidade (Matriz de Pinos)
@@ -40,6 +55,10 @@ Documente em uma planilha:
 
 * Identifique os *Chip Selects* (`PCS0..PCS5`) dos barramentos **DSPI_B**, **DSPI_C** e **DSPI_D** (o MPC5565 **não possui `DSPI_A`**).
 * Identifique os *part numbers* dos CIs drivers inteligentes (famílias Bosch, ST, Infineon ou NXP) para mapear seus frames de comando e diagnóstico SPI.
+* **Portões de canal do eTPU (decidem se o conjunto da Fase 3 roda sem retrabalho na placa):**
+  1. O sinal de **CKP condicionado tem de chegar ao `eTPUA[0]`**. Só o canal 0 tem a lógica de ângulo (EAC) no eTPU1: *"Channel 0 ... can also work with special angle counter logic"* (RM 17.1). Os modos `ANGLE_MODE_ENABLE_CH1/CH2` do demo AN4908 são do eTPU2. Se a E83 ligar o CKP a outro canal, não há *angle mode* em hardware.
+  2. O canal do `KNOCK` em modo gatilho tem de ser um de **`eTPUA[26..31]`**, os únicos roteáveis ao eQADC pelo `SIU_ETISR` (TSEL0 = eTPUA[30], TSEL1 = [31], TSEL2 = [29], TSEL3 = [28], TSEL4 = [27], TSEL5 = [26]; RM Tabela 6-132). Esse canal **tem pino físico**. Confira o que esse *pad* aciona na E83 antes de pôr um PWM de 50 % nele.
+  3. Os 4 canais de `FUEL` e os 4 de `SPARK` têm de bater com os *pads* que já acionam os drivers de injetor e bobina.
 
 ---
 
@@ -50,11 +69,12 @@ O núcleo **`e200z6`** do MPC5565 opera com o conjunto de instruções **VLE (Va
 ### 2.1 Compilador e Flags
 * **Toolchain:** `powerpc-eabivle-gcc`
 * **Flags recomendadas:** `-mcpu=e200z6 -mvle -meabi -msdata=none -msoft-float` (ou `-mfloat-gprs=single` caso utilize instruções SPE de ponto flutuante simples).
+* **Revisão — VLE é opcional, e a escolha muda o compilador.** O e200z6 executa Book E clássico (`RCHW[VLE] = 0`) ou VLE. O OpenEMS é **C++17** (`Makefile`: `-std=c++17`). O porting GPEC2A já validou o caminho Book E com o GCC 13 do Ubuntu (`-mcpu=e500mc -msoft-float`, auditoria de instruções contra o RM do núcleo, suíte rodando em `qemu-ppc` big-endian; ver `docs/mpc5674f_gpec2a_plano.md`, "Teste de compilação em Book E"). O GCC mainline **não** gera VLE, e o SPE foi removido do GCC. Com VLE o projeto fica preso ao GCC VLE da NXP (S32 Design Studio for Power). **Não verificado:** qual versão de C++ esse GCC aceita; confira antes de escolher. **Recomendação:** começar em Book E (`RCHW = 0x005A_0000`), reaproveitando a toolchain, o `byte_order.h` e o `make host-test-be` do GPEC2A, e adotar VLE só se a densidade de código pesar nos 2 MB. O `-msoft-float` é coerente com o código atual: o núcleo do motor é inteiro/ponto fixo, e os `float` de `src/` ficam no controle da borboleta (ETB) e no torque. A auditoria de instruções do GPEC2A tem de ser refeita contra o RM do e200z6.
 
 ### 2.2 RCHW (Reset Configuration Halfword)
 * No endereço base da Flash (`0x0000_0000`), grave a assinatura de boot válido com o bit **VLE = 1** ativo (**`0x015A_0000`**, conforme *NXP AN2831* / *AN2865*), seguida pelo ponteiro de entrada `_start` (`0x0000_0004`).
 * **Confirmado** contra a Figura 2 da `AN2831` (lida por completo): o RCHW tem exatamente os campos `WTE` (bit 5), `PS0` (bit 6), `VLE` (bit 7) e `BOOTID` (bits 8-15 = `0b01011010` = `0x5A`), idêntico ao que consta na Figura 4-3 da *Reference Manual*. Com `WTE=0, PS0=0, VLE=1`: halfword = `0x015A`. Os exemplos oficiais da própria `AN2831` (Tabelas 4 e 5) usam `0x045A_XXXX` (watchdog ligado, VLE=0) e `0x025A` (16 bits, VLE=0) como ilustração — nenhum mostra o caso VLE=1 explicitamente, mas confirmam a fórmula de bits usada para chegar em `0x015A_0000`.
-* *Nota:* O valor `0x005A_0000` mantém `VLE = 0` (modo Book E clássico de 32 bits) e causará exceção de instrução ilegal (*Program Interrupt*) se o código for compilado com `-mvle`.
+* *Nota:* O valor `0x005A_0000` mantém `VLE = 0` (modo Book E clássico de 32 bits) e causará exceção de instrução ilegal (*Program Interrupt*) se o código for compilado com `-mvle`. O inverso também vale. O BAM programa o atributo VLE das TLBs a partir do `RCHW[VLE]` (*"According to RCHW[VLE], the MMU boots using PowerPC Book E code or Freescale VLE code"*, RM 15). Por isso RCHW, flags do compilador e TLB precisam concordar.
 
 ### 2.3 Inicialização da MMU (TLB) e SRAM ECC (80 KB)
 * **Boot via Flash/BAM vs. Boot via JTAG/RAM:** Quando o boot ocorre pela Flash interna via BAM, o próprio BAM pré-configura entradas padrão da MMU. Ao carregar código direto na SRAM via JTAG/debugger (ou ao reconfigurar atributos de cache), configure explicitamente as entradas da `TLB1` em `crt0.s`:
@@ -63,6 +83,18 @@ O núcleo **`e200z6`** do MPC5565 opera com o conjunto de instruções **VLE (Va
   3. **TLB Entry 3 — Peripheral Bridge A (`0xC3F0_0000`, 1 MB):** Mapear com **Guarded + Cache Inhibited (`I = 1, G = 1`)** (cobre `SIU` (`0xC3F9_0000`), `FMPLL`, `eMIOS`, `eTPU_A`).
   * **Correção (auditoria contra o *MPC5565 Reference Manual Rev. 1.0*, Tabela 1-3):** o `SIU` fica em `0xC3F9_0000`–`0xC3F9_3FFF`, dentro da **Peripheral Bridge A**, não da Bridge B — a versão anterior deste plano o colocava erroneamente na Bridge B, por contaminação com o mapa de memória do MPC5674F (porting GPEC2A). O MPC5565 também **não tem módulo `PIT`** (não consta na lista de módulos do capítulo 1.4 do manual); esse módulo existe no MPC5674F, não neste chip — ver correção na Fase 4.2 abaixo.
   4. **TLB Entry 0 — Flash interna (`0x0000_0000`, 2 MB):** Mapear com **`VLE = 1`** por último, garantindo que a execução em curso na Flash não seja interrompida.
+  * **Revisão — a lista acima NÃO deve ser aplicada como está.** O BAM do MPC5565 já entrega, no boot pela Flash, a TLB abaixo (RM, tabela de entradas padrão do BAM):
+
+    | Entrada | Região | Atributos | Endereço | Tamanho |
+    | :-- | :-- | :-- | :-- | :-- |
+    | 0 | Bridge B + BAM | I, G | `0xFFF0_0000` | 1 MB |
+    | 1 | Flash interna | cache habilitado | `0x0000_0000` | 16 MB |
+    | 2 | EBI | cache habilitado | `0x2000_0000` → físico `0x0000_0000` | 16 MB |
+    | 3 | SRAM interna | **I** | `0x4000_0000` | 256 KB |
+    | 4 | Bridge A | I, G | `0xC3F0_0000` | 1 MB |
+
+    A lista anterior reescrevia a **entrada 1 (de onde o código está executando)** como SRAM, e o próximo *fetch* cairia em página inválida. Também pedia 80 KB, que não é tamanho de página: `TSIZE` aceita 4/16/64/256 KB, 1/4/16/64/256 MB (RM, MAS1). **Decisão recomendada:** no boot pela Flash, **não reescrever a TLB**. Ela já tem SRAM *cache-inhibited* (coerente com o eDMA) e as duas *bridges* guardadas, igual ao que o `src/hal/mpc5674/boot.S` do GPEC2A faz. O 256 KB cobrindo 80 KB de SRAM é aceitável: o acesso acima de `0x4001_3FFF` gera erro de barramento, não aliasing silencioso. A entrada 2 (EBI) pode ser invalidada se a E83 não usar barramento externo. Só ao carregar código por JTAG na SRAM é que o *script* do depurador precisa montar a TLB, e mesmo assim em entradas que não sejam a da página em execução.
+  * **Faltava no `crt0`:** `IVPR` + `IVOR0..15` (vetores de exceção, alinhados a 16 bytes) e a inicialização do `INTC` (`INTC_MCR`, `INTC_CPR`, tabela de vetores em modo software ou hardware) antes de `MSR[EE] = 1`. Sem eles, a primeira exceção (inclusive o *Machine Check* de ECC que a limpeza de SRAM previne) desvia para endereço indefinido.
 * **Limpeza de SRAM para ECC (80 KB completos):** O MPC5565 possui **80 KB de SRAM interna** (`0x4000_0000` a `0x4001_3FFF`) protegida por **ECC**. Antes de acessar qualquer variável em C ou inicializar o *Stack Pointer* (`r1`), preencha todos os **80 KB** (`0x14000` bytes) com zeros usando `e_stmw` em loop (`2560` iterações de 32 bytes) para inicializar os bits de paridade ECC e evitar exceções de *Machine Check* (*NXP AN5200*).
 * **Confirmado e refinado** por leitura integral da `AN5200.pdf` (Rev. 1, 12/2015, "Error Correcting Codes Implemented on MPC55xx and MPC56xx Devices"): a Tabela 2 confirma que a SRAM interna do MPC5565 usa Hamming/Hsiao Code na configuração **(64+8)** — granularidade de ECC de 64 bits (8 bytes), então um `e_stmw` de 32 bytes por iteração cobre 4 palavras de ECC por vez sem problema de alinhamento. Só uma observação de projeto: os dois exemplos de código oficiais da própria NXP para essa limpeza — o do `AN2865` (MPC5553/5554, 64 KB) e o do próprio `AN5200` (MPC5674F, 256 KB de L2SRAM) — usam `stmw r0, 0(r11)` escrevendo **todos os 32 GPRs** por iteração (128 bytes/iteração), não um subconjunto de 8 registradores como o cálculo de `2560` iterações × 32 bytes aqui sugere (que corresponderia a só 8 GPRs por `e_stmw`). Nenhum dos dois é "errado" — ECC a 64 bits aceita qualquer múltiplo de 8 bytes —, mas ao escrever o `crt0.s` de verdade, seguir o padrão oficial de 32 GPRs (`640` iterações de 128 bytes para os 80 KB do MPC5565) é mais eficiente e evita o tipo de erro já visto em outro projeto deste mesmo usuário (`gpec2a_re`), onde uma rotina equivalente começando em `r7` em vez de `r0` deixou registradores sem inicializar e sobrepôs memória.
 
@@ -70,6 +102,15 @@ O núcleo **`e200z6`** do MPC5565 opera com o conjunto de instruções **VLE (Va
 * O MPC5565 é fabricado em três *speed grades*: **80 MHz** (`MPC5565xxx80`), **112 MHz** (`MPC5565xxx112`) e **132 MHz** (`MPC5565xxx132`).
 * Confira a marcação física impressa no encapsulamento do MPC5565 da sua placa E83 e meça a frequência do cristal externo antes de programar `FMPLL_SYNCR` (`0xC3F8_0000`). Comece com **80 MHz** (seguro para qualquer grade) antes de escalar para 112/132 MHz.
 * **Confirmado** pela Data Sheet real (`MPC5565.pdf`, Document Number MPC5565, **Rev. 3, maio de 2012** — a mesma revisão citada no cabeçalho deste plano). A Tabela 1 ("Orderable Part Numbers") lista os part numbers exatos: `MPC5565MVZ80/112/132` (encapsulamento 324 PBGA *lead-free*) e `MPC5565MZQ80/112/132` (324 PBGA SnPb), com frequência máxima (`fMAX`) de 82/114/135 MHz respectivamente — as três grades de velocidade do plano batem. A mesma Data Sheet confirma o encapsulamento **324 PBGA** (Fase 1) e as tensões `VDD` (núcleo, 1,5 V) e `VRC33`/`VDDSYN`/`VDD33` (3,3 V) citadas na Fase 1.3 — mas **não usa o termo "LVI" (Low Voltage Interrupt)** em nenhum lugar; o nome oficial NXP para o limiar de tensão do núcleo é `VPOR15` (*Power-On Reset*, 1,5 V) e a tensão de regulação do VRC (`VVRC33REG`, mínimo 3,0 V). Ajustar a terminologia da Fase 1.3 para esses nomes reais, em vez de "LVI".
+* **Revisão — *wait states* da Flash (`FLASH_BIUCR`, `0xC3F8_801C`).** Faltava esse passo, e ele condiciona subir o clock. O *reset* deixa o caso mais lento (`APC = RWSC = 0b111`, `WWSC = 0b11`, *prefetch* desligado). Isso é seguro em qualquer frequência, mas lento. O registrador **não pode ser escrito enquanto se executa da Flash** (*"must not be written while executing from flash"*, RM 13.3.2.8): a escrita tem de ser feita por uma rotina copiada para a SRAM, com escrita de 32 bits. Valores da Tabela 13-14 do RM:
+
+  | `f_sys` máx. | `APC` | `RWSC` | `WWSC` |
+  | :-- | :-- | :-- | :-- |
+  | até 82 MHz (80 MHz com FM de 2 %) | `0b001` | `0b001` | `0b01` |
+  | até 102 MHz | `0b001` | `0b010` | `0b01` |
+  | até 132 MHz | `0b010` | `0b011` | `0b01` |
+
+  Ordem: subir o FMPLL **primeiro** com os *wait states* do *reset* e só depois reduzi-los para a linha da frequência final. Para descer o clock, fazer o inverso.
 
 ### 2.5 Configuração de Pads (SIU — System Integration Unit)
 * Após o reset, os pinos do MPC5565 iniciam em alta impedância ou GPIO. Antes de ativar qualquer periférico, configure os registradores **`SIU_PCR[n]`** (função primária/alternativa `PA`, direção `OBE`/`IBE`, *slew rate* e *pull-up/down*) para os pinos de `eTPU_A`, `eMIOS`, `DSPI` e `FlexCAN`.
@@ -89,50 +130,138 @@ Conforme o *Engineering Bulletin NXP EB659*, o MPC5565 integra **um módulo `eTP
 * Selecione **estritamente o alvo `eTPU` (1ª geração)** ao gerar/baixar o `etpu_set.h`. Nunca utilize imagens binárias compiladas para `eTPU2` (como de ports MPC5674F), pois opcodes exclusivos do `eTPU2` travam o núcleo do MPC5565.
 * **Separação de arquivos na árvore de build:** No `powerpc-eabivle-gcc`, compile **apenas** os arquivos de host (`etpu_util.c` e as APIs `etpu_<func>.c`) junto com o header `etpu_set.h`. Não inclua os arquivos de microcódigo (`etpuc_*.c`), que são exclusivos do compilador ETEC/CodeWarrior.
 * **Confirmado ao vivo**, usando a ferramenta oficial da NXP (`eTPU Function Selector`, `https://www.nxp.com/webapp/etpu/`, acessada em dezembro/2026): o `MPC5565` está disponível como alvo (`-Select device-` → `MPC5565`) e a própria página informa **12288 Bytes** de memória de código disponível — bate com a `EB659` e o Reference Manual. Essa é a mesma ferramenta citada no catálogo de documentação do usuário para o `AN4687`; existe também uma variante `CodeWarrior eTPU Function Selector` (`/webapp/etpu_cw/`).
+* **Revisão — o Function Selector NÃO é a fonte do `etpu_set.h` deste plano.** As funções de motor que ele oferece são do **Set 2** (AN3768: `ENGINE_POSITION_CRANK/CAM`, `FUEL`, `SPARK`, `KNOCK_WINDOW`, `TOOTHGEN`; mapeamento conferido na planilha `eTPU_function_source_codes_May_2023.xlsx`). A API delas é diferente da AN4907 (`CRANK`, `CAM`, `INJ`, `FUEL`, `SPARK`, `KNOCK`, `TG`, `CRANK_EMUL`), que é a que este plano e os `etpu_*.c/.h` do repositório usam. Misturar os dois gera um `etpu_set.h` cujos números de função e *offsets* de parâmetro não batem com as APIs. A imagem certa já existe pronta: `AN4907SW/eTPU_Dev_CodeWarrior10.2.2/EngineControlSet/ETPU configuration/cpu/` (`etpu_set.h` com `FS_ETPU_ARCHITECTURE ETPU`, `FS_ETPU_ENTRY_TABLE 0x0000`, `FS_ETPU_MISC 0xc46871a4`, mais os `etpu_*_auto.h` que os headers do repositório incluem e que hoje **faltam no repositório**). A pasta irmã `ETPU2 configuration` é a do MPC5674F; não a use.
 
 ### 3.2 Conjunto Enxuto Definido (~9,0 a 9,5 KB de SCM — cabe nos 12 KB)
 1. **`CRANK` (1 canal):** Roda fônica **60-2**, gerando o relógio angular `TCR2` com interpolação em hardware via **EAC (`TRR`)**.
 2. **`CAM` (1 canal):** Sensor de fase para sincronismo completo de 720° via *hardware link* do `CRANK`.
 3. **`FUEL` (4 canais):** Injeção sequencial PFI baseada em ângulo (`TCR2`) e tempo (`TCR1`), com compensação de *dead time* e pulso adicional de aceleração rápida.
 4. **`SPARK` (4 canais):** Controle de *dwell* (tempo) e avanço de ignição (ângulo `TCR2`) com reavaliação dente-a-dente.
-5. **`KNOCK` (1 canal interno/virtual):** Gera a janela angular de detonação (`10°` a `60° DPMS`) por cilindro e dispara gatilhos periódicos a **50 kHz** (`20 µs`) para o `eQADC`.
-6. **`PWM` (2 a 4 canais):** Atuadores auxiliares rápidos (solenoide de boost EBC, VVT, etc.).
+5. **`KNOCK` (1 canal em `eTPUA[26..31]`, com pino físico):** Gera a janela angular de detonação (`10°` a `60° DPMS`) por cilindro e, no modo `FS_ETPU_KNOCK_FM1_MODE_TRIGGER`, uma onda quadrada de período `trigger_period` (em ticks de TCR1) que dispara a `CFIFO` correspondente do eQADC a **50 kHz**. Não existe canal "interno/virtual" para isso: ver portão na Fase 1.4.
+6. **`PWM` (2 a 4 canais):** Atuadores auxiliares rápidos (solenoide de boost EBC, VVT, etc.). **A AN4907 não tem PWM**, e o PWM do Function Selector é de outro conjunto. Use o **eMIOS** (24 canais, modo OPWM), que não consome SCM.
 
-* **Medição real (atualiza a estimativa):** marcando no `eTPU Function Selector` da NXP, com alvo `MPC5565`, as funções `ENGINE_POSITION_CRANK` (2184 B) + `ENGINE_POSITION_CAM` (372 B) + `FUEL` (996 B) + `SPARK` (824 B) + `KNOCK_WINDOW` (308 B), a ferramenta mostrou **7100 Bytes restantes** dos 12288 — ou seja, **~5,07 KB usados**, não os "~9,0 a 9,5 KB" estimados aqui (a diferença de 504 B sobre a soma simples das 5 funções é *overhead* fixo que a própria ferramenta adiciona, provavelmente código comum da biblioteca). Somando o `PWM` (392 B, categoria *General Timing*), o total fica em torno de **~5,5 KB** — a folga real dentro dos 12 KB de SCM é bem maior do que o plano original presumia.
+* **Medição corrigida (substitui a "medição real" da revisão anterior).** O número de "~5,07 KB" vinha do Function Selector com funções do **Set 2** e não vale para este plano (ver Fase 3.1). O tamanho real da imagem AN4907 para **eTPU1**, lido do `etpu_report.html` da configuração `ETPU configuration`, é:
 
-### 3.3 Parâmetros Base para Roda 60-2 (`etpu_crank_config_t`)
+  | Função | Código (B) |
+  | :-- | --: |
+  | `CRANK` | 3824 |
+  | `INJ` | 1348 |
+  | `SPARK` | 992 |
+  | `FUEL` | 648 |
+  | `CRANK_EMUL` | 628 |
+  | `TG` | 484 |
+  | `KNOCK` | 384 |
+  | `CAM` | 268 |
+  | `set` (erro global, `Link4`) | 84 |
+  | **Total de código** | **8660** |
+
+  Somada à tabela de entrada (`0x000`–`0x1FF`, 512 B), a imagem vai até `0x23D4` = **9172 B**, e sobram **3116 B** dos 12288. O "~9,0 a 9,5 KB" original estava certo em ordem de grandeza. O `CRANK` eTPU1 é menor que o do eTPU2 (4372 B): o total eTPU2 é 9324 B, que é o número do catálogo. `INJ`, `CRANK_EMUL` e `TG` (2460 B) não são usados pelo plano, mas **só saem recompilando a biblioteca** com o compilador eTPU (ETEC ou CodeWarrior eTPU). Com a imagem pronta, eles ficam, e cabem.
+* **SDM (2,5 KB = 2560 B) — estimativa, não medido.** Os quadros de parâmetro de `*_NUM_PARMS` nos `*_auto.h` eTPU1 são: `CRANK` 88 B, `CAM` 16 B, `FUEL` 64 B, `SPARK` 56 B, `KNOCK` 32 B. Para 1 + 1 + 4 + 4 + 1 canais (alinhados a 8 B), dá ~616 B. A isso somam-se o *log* de períodos de dente (120 × 4 = 480 B com `TOOTH_PERIODS_LOG_ON`), o *log* do `CAM`, as janelas do `KNOCK`, os parâmetros de faísca simples e os globais. Total da ordem de **~1,3 KB**, com folga. Confirmar com `fs_etpu_malloc` no chip, que retorna 0 se faltar SDM.
+
+### 3.3 Base de Tempo e Parâmetros para Roda 60-2
+
+**Revisão:** o bloco anterior foi substituído. Seus defeitos:
+- as razões fracionárias eram `0x008000`–`0x018000`, ou seja 0,002–0,006 em `UFRACT24`, quando a NXP usa 0,2–0,6;
+- o `gap_ratio` estava com o sentido invertido ("1,5×");
+- usava o campo inexistente `log_tooth_period`;
+- faltavam `teeth_per_sync`, `tcr2_ticks_per_add_tooth`, `link_*` e `cpba*`;
+- o *timeout* de 500 ms foi anotado como "~120 rpm", mas a 500 ms por dente uma roda 60-2 gira a ~2 rpm;
+- presumia TCR1 = 1 MHz, que o eTPU1 não dá com prescaler 80.
+
+Os valores abaixo seguem o `etpu_gct.c`/`etpu_gct.h` do demo oficial **AN4908** (`MPC5674F_EngineControlDemo`, roda 36-1), adaptados para 60-2 e para o eTPU1.
 
 ```c
+#include "etpu_util.h"
+#include "etpu_set.h"     /* AN4907SW, pasta "ETPU configuration" (eTPU1) */
 #include "etpu_crank.h"
 
-struct crank_instance_t crank_inst = {
-    .chan_num             = 0,        /* Ajustar conforme pinout E83 */
-    .priority             = FS_ETPU_PRIORITY_HIGH,
-    .polarity             = FS_ETPU_CRANK_FM0_USE_TRANS_RISING,
-    .teeth_till_gap       = 58,       /* 60 - 2 = 58 dentes fisicos antes da falha */
-    .teeth_in_gap         = 2,        /* 2 dentes faltantes na falha */
-    .teeth_per_cycle      = 120,      /* 60 dentes/volta * 2 voltas (720 graus) */
-    .tcr2_ticks_per_tooth = 100,      /* 100 ticks/dente -> 0.06 graus de resolucao */
-    .log_tooth_period     = 1,        /* Log do periodo dente-a-dente */
+/* --- Base de tempo (eTPU1) ---
+ * TCR1 = f_sys / 2 / TCR1P. Com TCR1CS so existe DIV2 no eTPU1 (TCR1CS_DIV1 e eTPU2).
+ * A 80 MHz e prescaler 1: TCR1 = 40 MHz (25 ns/tick; contador de 24 bits estoura em 0,42 s). */
+#define SYS_FREQ_HZ           80000000UL
+#define TCR1_FREQ_HZ          (SYS_FREQ_HZ / 2UL / 1UL)
+#define MSEC2TCR1(x)          ((uint32_t)((uint64_t)TCR1_FREQ_HZ * (x) / 1000UL))
+#define USEC2TCR1(x)          ((uint32_t)((uint64_t)TCR1_FREQ_HZ * (x) / 1000000UL))
+#define UFRACT24(x)           ((uint32_t)((x) * 0xFFFFFF))
+#define FS_ETPU_ENTRY_TABLE_ADDR (((FS_ETPU_ENTRY_TABLE) >> 11) & 0x1F)  /* de etpu_gct.h (AN4908); nao esta no etpu_util.h 3.2 */
+
+#define TEETH_TILL_GAP        58
+#define TEETH_IN_GAP          2
+#define TEETH_PER_CYCLE       120                     /* 720 graus */
+#define TCR2_TICKS_PER_TOOTH  100
+#define TCR2_TICKS_PER_CYCLE  (TEETH_PER_CYCLE * TCR2_TICKS_PER_TOOTH)  /* 12000 = 720 graus */
+#define DEG2TCR2(x)           ((x) * TCR2_TICKS_PER_CYCLE / 720)
+
+#define ETPU_CH_CRANK  0      /* OBRIGATORIO: canal 0 (angle mode no eTPU1) */
+#define ETPU_CH_CAM    1      /* ajustar conforme a matriz de continuidade */
+
+uint32_t tooth_period_log[TEETH_PER_CYCLE];   /* opcional: log em SDM via cpba_tooth_period_log */
+
+const struct etpu_config_t my_etpu_config = {
+  /* mcr */   FS_ETPU_GLOBAL_TIMEBASE_DISABLE | FS_ETPU_MISC_DISABLE,
+  /* misc */  FS_ETPU_MISC,
+  /* ecr_a */ FS_ETPU_ENTRY_TABLE_ADDR          /* ETB: bits baixos do ECR. Nao por prescaler aqui! */
+            | FS_ETPU_CHAN_FILTER_2SAMPLE
+            | FS_ETPU_FILTER_CLOCK_DIV2
+            | FS_ETPU_PRIORITY_PASSING_ENABLE
+            | FS_ETPU_ENGINE_ENABLE,
+  /* tbcr_a */ FS_ETPU_TCRCLK_MODE_2SAMPLE
+            | FS_ETPU_TCRCLK_INPUT_DIV2CLOCK
+            | FS_ETPU_TCR1CS_DIV2               /* unica opcao no eTPU1 */
+            | FS_ETPU_TCR1CTL_DIV2
+            | FS_ETPU_TCR1_PRESCALER(1)          /* TCR1 = 40 MHz */
+            | FS_ETPU_TCR2CTL_FALL               /* conforme demo; conferir com a polaridade do CKP */
+            | FS_ETPU_TCR2_PRESCALER(1)
+            | FS_ETPU_ANGLE_MODE_ENABLE,         /* AM=1 (canal 0). _CH1/_CH2 sao eTPU2 */
+  /* stacr_a */ 0,
+  /* ecr_b, tbcr_b, stacr_b */ 0, 0, 0,         /* nao ha eTPU_B no MPC5565 */
+  /* wdtr_a, wdtr_b */ 0, 0                      /* watchdog de thread: eTPU2; zero no eTPU1 */
 };
 
-struct crank_config_t crank_cfg = {
-    .blank_time              = 50,       /* 50 us @ TCR1 = 1 MHz */
-    .blank_teeth             = 2,        /* Ignora os 2 primeiros dentes na partida */
-    .gap_ratio               = 0x018000, /* ~1.5x periodo minimo para detectar falha */
-    .win_ratio_normal        = 0x008000, /* +/- 50% em regime normal */
-    .win_ratio_across_gap    = 0x00C000, /* +/- 75% na passagem pela falha (cranking) */
-    .win_ratio_after_gap     = 0x00A000, /* +/- 62.5% apos a falha */
-    .win_ratio_after_timeout = 0x00C000,
-    .first_tooth_timeout     = 500000,   /* 500 ms @ 1 MHz (~120 RPM minimo) */
+struct crank_instance_t crank_instance = {
+  ETPU_CH_CRANK,                          /* chan_num */
+  FS_ETPU_PRIORITY_HIGH,                  /* priority */
+  FS_ETPU_CRANK_FM0_USE_TRANS_FALLING,    /* polarity: conferir no osciloscopio (sinal condicionado) */
+  TEETH_TILL_GAP,                         /* teeth_till_gap */
+  TEETH_IN_GAP,                           /* teeth_in_gap (1..3) */
+  TEETH_PER_CYCLE,                        /* teeth_per_cycle */
+  TCR2_TICKS_PER_TOOTH,                   /* tcr2_ticks_per_tooth (1..1024) */
+  0,                                      /* tcr2_ticks_per_add_tooth: roda sem dente adicional */
+  FS_ETPU_CRANK_FM1_TOOTH_PERIODS_LOG_ON, /* log_tooth_periods */
+  /* link_cam: 4 NUMEROS de canal, 1 por byte (header: "single Cam on channel 1, use 0x01010101") */
+  (ETPU_CH_CAM << 24) | (ETPU_CH_CAM << 16) | (ETPU_CH_CAM << 8) | ETPU_CH_CAM,
+  /* link_1..link_4: canais avisados em stall (FUEL/SPARK/KNOCK), tambem 1 numero por byte.
+     Repetir um canal preenche bytes sobrando, como no demo. */
+  0, 0, 0, 0,                             /* preencher apos fixar os canais da Fase 1.4 */
+  0,                                      /* cpba: 0 = fs_etpu_crank_init aloca na SDM */
+  0                                       /* cpba_tooth_period_log: 0 = alocado pela API */
+};
+
+struct crank_config_t crank_config = {
+  TEETH_TILL_GAP + TEETH_IN_GAP,   /* teeth_per_sync: 60 dentes (1 volta) entre sincronismos */
+  MSEC2TCR1(10),                   /* blank_time: 10 ms ignorando bordas apos a partida */
+  5,                               /* blank_teeth */
+  UFRACT24(0.6),                   /* gap_ratio: teste ABA, falha se 0,6 * T_falha > T_dente */
+  UFRACT24(0.2),                   /* win_ratio_normal: janela de aceitacao +/-20 % */
+  UFRACT24(0.5),                   /* win_ratio_across_gap */
+  UFRACT24(0.2),                   /* win_ratio_after_gap */
+  UFRACT24(0.5),                   /* win_ratio_after_timeout */
+  MSEC2TCR1(50)                    /* first_tooth_timeout: 50 ms entre dentes (~20 rpm em 60-2) */
 };
 ```
+
+* **A ordem dos campos importa:** as structs da AN4907 têm membros `const`. A inicialização posicional acima segue a declaração de `etpu_crank_ea0662ff.h`. A inicialização designada também funciona em C99, mas precisa nomear `log_tooth_periods` (com "s").
+* **`gap_ratio` para 60-2:** o período da falha é ~3× o de um dente, e `0,6 × 3 = 1,8 > 1` detecta com folga mesmo com aceleração forte na partida. O demo usa 0,6 com 36-1 (falha de 2×, `0,6 × 2 = 1,2`). Para 60-2 há margem para baixar até ~0,45, se aparecerem falsas detecções.
+* **Unidades nas demais funções:** todo tempo em `USEC2TCR1`/`MSEC2TCR1` (inclusive `KNOCK.trigger_period = USEC2TCR1(20)` = 800 ticks a 40 MHz). Todo ângulo em `DEG2TCR2`, dentro de 0..12000. `tdc_angle` dos cilindros 1-3-4-2 = `DEG2TCR2(0/180/360/540)`. Os ângulos de `FUEL`/`SPARK` relativos ao TDC são `int24` (positivo = antes do PMS).
 
 ---
 
 ## Fase 4: Aquisição Analógica (eQADC) e Detonação (Cilindro 86 mm)
 
 O MPC5565 possui um bloco **eQADC duplo de 12 bits (40 canais)** com conversão de até **1,25 µs**, **6 filas (`CFIFO0..5`)** e suporte nativo a **eDMA**.
+
+* **Revisão da taxa:** o RM (cap. eQADC, *Features*) dá *"10 bit accuracy at 400 kilosamples per second (ADC_CLK = 6 MHz) and eight bit accuracy at 800 kilosamples per second (ADC_CLK = 12 MHz)"*. Os 1,25 µs correspondem a 800 ksps com **8 bits** efetivos. Os 12 bits são o formato do resultado, não a precisão nessa taxa. Para detonação a 50 kHz × 1 canal, use `ADC_CLK` = 6 MHz (10 bits efetivos), com folga larga. O *sample time* padrão é de 2 ciclos, e 8/64/128 são opcionais.
+* **Gatilho de hardware das filas:** cada `CFIFOn` só aceita gatilho de `eTPUA[30−n]`, `eMIOS[10/11/15/14/13/12]` ou `ETRIG[0/1]`, conforme a Tabela 6-132 do RM, selecionado em `SIU_ETISR.TSELn`. Escolha a fila pelo canal disponível, não o contrário.
 
 ### 4.1 Errata Oficial de Silício (`MPC5565ACE`)
 * **Errata `e652`:** O canal interno de calibração de 50% (Canal 42) retorna aproximadamente **20 mV abaixo** do valor real.
@@ -142,10 +271,13 @@ O MPC5565 possui um bloco **eQADC duplo de 12 bits (40 canais)** com conversão 
 ### 4.2 Fila 1 — Sensores Gerais (MAP 3/4 bar, TPS1/2, APP1/2, ECT, IAT, Bateria)
 * Configure a `CFIFO1` disparada periodicamente a cada **1 ms**, com o **eDMA** transferindo os resultados da `RFIFO1` direto para um vetor na SRAM (na seção `.dma_buffers` não cacheada).
 * **Correção:** a versão anterior citava um módulo `PIT` (*Periodic Interrupt Timer*) como fonte do disparo periódico. O MPC5565 **não tem módulo PIT** — ele não consta na lista de módulos do capítulo 1.4 do *Reference Manual Rev. 1.0* (existe no MPC5674F, usado no porting GPEC2A, não aqui). No MPC5565, gere o disparo periódico por um canal do **eMIOS** em modo contador/*Modulus Counter* (ou por um canal eTPU dedicado), não por um PIT inexistente.
+* **Revisão:** para a `CFIFO1` o gatilho de hardware tem de ser **`eMIOS[11]`** (ou `eTPUA[31]`/`ETRIG[1]`), pela Tabela 6-132. Um canal eMIOS qualquer não serve. Alternativa sem restrição de canal: disparo por software (`EQADC_CFCRn[SSE]`) a partir de uma interrupção periódica do eMIOS ou do *decrementer* do núcleo.
 
 ### 4.3 Fila 0 (Alta Prioridade) — Detonação para Cilindro de 86 mm
 * **Frequência Central ($f_0$):** Para cilindro de **86 mm**, o 2º modo harmônico de ressonância acústica fica em **$f_0 = 6.662\ \text{Hz}$** (evitando ruídos mecânicos de baixa frequência de válvulas/tuchos).
-* **Amostragem ($F_s$):** O canal `KNOCK` do eTPU abre a janela angular (`10°` a `60° DPMS`) e dispara a `CFIFO0` a **$F_s = 50\ \text{kHz}$** ($T_s = 20\ \mu\text{s}$), transferindo as amostras via **eDMA** para a SRAM.
+  * **Revisão:** 6,66 kHz é o **1º modo circunferencial (1,0)** da fórmula de Draper, $f = 1{,}841\,c/(\pi B)$, não um "2º harmônico". Com $B$ = 86 mm, o valor depende da velocidade do som no gás quente: dá 6,1 / 6,5 / 6,8 kHz para $c$ = 900 / 950 / 1000 m/s. Trate 6662 Hz como ponto de partida e **calibre $f_0$ no motor** (FFT de um evento de detonação real). O $Q$ = 3,5 (banda de ~1,9 kHz) tolera esse erro.
+  * **Pré-condição de hardware:** confirme se a E83 tem um CI condicionador de detonação dedicado (filtro/integrador analógico com interface SPI). Se tiver, o sinal que chega ao ADC pode já vir filtrado ou retificado, e o biquad em software não se aplica do jeito descrito.
+* **Amostragem ($F_s$):** O canal `KNOCK` do eTPU abre a janela angular (`10°` a `60° DPMS`) e dispara a `CFIFO0` a **$F_s = 50\ \text{kHz}$** ($T_s = 20\ \mu\text{s}$), transferindo as amostras via **eDMA** para a SRAM. *(Revisão: `CFIFO0` exige o `KNOCK` em **`eTPUA[30]`**; outro canal de 26–31 muda a fila: `eTPUA[30−n]` → `CFIFOn`.)*
 * **Correção sobre a citação da `AN4209`:** lida por completo, a `AN4209` ("Knock Filter", Rev. 1, 09/2011) é escrita **especificamente para o MPC5674F** e descreve o filtro de detonação usando os **8 blocos de Decimation Filter em hardware** (`DECFILT_A`–`H`) ligados ao `EQADC_A`/`EQADC_B` desse chip — um recurso que **não existe no MPC5565** (zero ocorrências de "decimation" no *Reference Manual Rev. 1.0* do MPC5565; o eQADC de 1ª geração deste chip não tem filtro de decimação embutido). Isso não invalida a abordagem deste plano — o filtro biquad IIR em software (`knock_process_window`, Q15) é justamente o caminho certo **porque** o MPC5565 não tem a alternativa em hardware da `AN4209` — mas a citação da `AN4209` deve ser lida como inspiração de projeto (técnica de filtro de detonação), não como referência de registrador/implementação válida para este chip.
 * **Remoção Dinâmica de Offset DC e Filtro Passa-Banda IIR Biquad (Q15, $f_0 = 6.662\ \text{Hz}$, $Q = 3,5$):**
   * Em vez de subtrair uma constante fixa (`2048`) que sofre deriva térmica nos resistores de bias da E83 e gera transiente inicial (*ringing*) no filtro IIR, calcule a **média DC instantânea da própria janela** antes de filtrar:
@@ -153,7 +285,9 @@ O MPC5565 possui um bloco **eQADC duplo de 12 bits (40 canais)** com conversão 
 ```c
 #include <stdint.h>
 
-/* Coeficientes Q15 para f0 = 6662 Hz @ Fs = 50 kHz (Q = 3.5) */
+/* Coeficientes Q15 para f0 = 6662 Hz @ Fs = 50 kHz (Q = 3.5).
+ * Conferido numericamente (revisao 2026-12-20): pico em 6662 Hz, ganho 1,000, Q(-3 dB) = 3,50.
+ * KNOCK_A1 (-39173) nao cabe em int16: manter os produtos em int64 como abaixo. */
 #define KNOCK_B0   3515
 #define KNOCK_B2  -3515
 #define KNOCK_A1  -39173
@@ -233,3 +367,10 @@ Nesta etapa, a lógica de controle do seu projeto STM32 é conectada aos perifé
 * `linker.ld`: Mapa de memória oficial (2 MB Flash + **80 KB SRAM** + RCHW + `.dma_buffers`).
 * `crt0.s`: Startup VLE (`RCHW = 0x015A0000`), configuração de TLBs (`Cache Inhibited` na SRAM), limpeza ECC dos **80 KB** e init do FMPLL.
 * `etpu_init.c`: Inicialização completa do `eTPU_A` (1ª geração, limite **12 KB SCM**) com `CRANK`, `CAM`, `FUEL`, `SPARK` e `KNOCK` @ 50 kHz.
+
+**Revisão (estado real em 2026-12-20):**
+- `linker.ld` e `crt0.s` **não existem** no repositório. São trabalho a fazer.
+- O ponto de partida natural é `linker/mpc5674f.ld` e `src/hal/mpc5674/boot.S`, do OpenEMS (porting GPEC2A, Book E). Eles já fazem RCHW, ECC da SRAM e cópia da `.data` sem reescrever a TLB do BAM.
+- Mudam no MPC5565: tamanhos (2 MB/80 KB), endereços de periféricos, FMPLL, `FLASH_BIUCR` e `IVOR`/`INTC`.
+- O `etpu_init.c` existe, mas não compila contra os headers AN4907 e tem erros de unidade e de canal (ver nota de revisão no topo). Tem de ser reescrito a partir do `etpu_gct.c` da AN4908.
+- Faltam no repositório os `etpu_*_auto.h` e o `etpu_set.h` eTPU1. Ambos vêm de `AN4907SW/.../ETPU configuration/cpu/`.
