@@ -2,6 +2,8 @@
 
 Este documento consolida o planejamento técnico revisado e auditado contra a documentação oficial da NXP (*MPC5565 Data Sheet Rev. 3*, *MPC5565 Reference Manual Rev. 1.1*, *Errata MPC5565ACE*, *EB659*, *AN2831*, *AN2865*, *AN3968*, *AN4209*, *AN4907* e *AN5200*) para reaproveitar o hardware da central **GM ACDelco E83** (microcontrolador **NXP MPC5565**, núcleo Power Architecture `e200z6` com VLE) como ECU standalone de alta performance, migrando a lógica de controle de motor já desenvolvida em STM32 para uma camada HAL/BSP bare-metal.
 
+> **Nota de auditoria (verificação ponta a ponta):** todos os documentos citados acima foram obtidos diretamente do site da NXP e lidos por extração de texto real (não por resumo de modelo). `MPC5565RM.pdf` (Rev. 1.0), `MPC5565ACE.pdf` (Rev. 30/04/2013), `MPC5565.pdf` (Data Sheet, Rev. 3, 05/2012), `EB659.pdf` (Rev. 1, 11/2006) e `AN2831.pdf` (Rev. 0) confirmaram, com texto literal, todos os números deste plano que dependiam deles — RCHW, SRAM, eTPU_A, DSPI, errata `e652`, grades de velocidade. `AN2865.pdf` (4,6 MB) não pôde ser lido por completo por limitação de extração, mas sua seção B.3 confirma o padrão oficial de limpeza de SRAM por ECC via `stmw` cobrindo **todos os 32 GPRs** (`r0`–`r31`), não um subconjunto — vale conferir o `crt0.s` real contra esse padrão quando ele for escrito. `AN4209.pdf` foi lido por completo e revelou um problema real: ver correção na Fase 4.3.
+
 ---
 
 ## Fase 1: Engenharia Reversa, Backup, Alimentação e Acesso JTAG (Bancada)
@@ -28,7 +30,7 @@ Localize os pads de depuração na PCB da E83 seguindo o padrão automotivo NXP 
 * **Atenção elétrica:** Garanta resistores de *pull-up/pull-down* adequados (4,7 kΩ) em `JCOMP`, `TDI`, `TCK`, `TMS` e `RESET` caso a interface JTAG utilizada não os possua internamente.
 
 ### 1.3 Reguladores de Tensão (VRC) e Watchdog Externo (SBC)
-* **Reguladores Internos (`VRC33` / Core 1,5 V):** O MPC5565 controla transistores passivos externos para gerar a alimentação do núcleo (`VDD` 1,5 V) e I/O (`VDD33` 3,3 V). Verifique a estabilização e os thresholds de LVI (*Low Voltage Interrupt*).
+* **Reguladores Internos (`VRC33` / Core 1,5 V):** O MPC5565 controla transistores passivos externos para gerar a alimentação do núcleo (`VDD` 1,5 V) e I/O (`VDD33` 3,3 V). Verifique a estabilização dos limiares reais da Data Sheet (`VPOR15` para o POR de 1,5 V e `VVRC33REG` ≥ 3,0 V para o VRC) — o termo "LVI" não é usado pela NXP para este chip; ver correção com citação exata na Fase 2.4.
 * **Watchdog Externo / System Basis Chip (SBC):** Centrais GM/Delco integram um CI regulador/supervisor de alimentação que exige um pulso periódico (*watchdog toggle* via GPIO ou frame SPI) logo nos primeiros milissegundos após o boot. Identifique esse pino/canal na matriz de continuidade para evitar que o SBC resete o MPC5565 ciclicamente (~50–200 ms).
 
 ### 1.4 Mapeamento de Continuidade (Matriz de Pinos)
@@ -50,6 +52,7 @@ O núcleo **`e200z6`** do MPC5565 opera com o conjunto de instruções **VLE (Va
 
 ### 2.2 RCHW (Reset Configuration Halfword)
 * No endereço base da Flash (`0x0000_0000`), grave a assinatura de boot válido com o bit **VLE = 1** ativo (**`0x015A_0000`**, conforme *NXP AN2831* / *AN2865*), seguida pelo ponteiro de entrada `_start` (`0x0000_0004`).
+* **Confirmado** contra a Figura 2 da `AN2831` (lida por completo): o RCHW tem exatamente os campos `WTE` (bit 5), `PS0` (bit 6), `VLE` (bit 7) e `BOOTID` (bits 8-15 = `0b01011010` = `0x5A`), idêntico ao que consta na Figura 4-3 da *Reference Manual*. Com `WTE=0, PS0=0, VLE=1`: halfword = `0x015A`. Os exemplos oficiais da própria `AN2831` (Tabelas 4 e 5) usam `0x045A_XXXX` (watchdog ligado, VLE=0) e `0x025A` (16 bits, VLE=0) como ilustração — nenhum mostra o caso VLE=1 explicitamente, mas confirmam a fórmula de bits usada para chegar em `0x015A_0000`.
 * *Nota:* O valor `0x005A_0000` mantém `VLE = 0` (modo Book E clássico de 32 bits) e causará exceção de instrução ilegal (*Program Interrupt*) se o código for compilado com `-mvle`.
 
 ### 2.3 Inicialização da MMU (TLB) e SRAM ECC (80 KB)
@@ -64,6 +67,7 @@ O núcleo **`e200z6`** do MPC5565 opera com o conjunto de instruções **VLE (Va
 ### 2.4 Clock (FMPLL) e Grade de Velocidade do Silício
 * O MPC5565 é fabricado em três *speed grades*: **80 MHz** (`MPC5565xxx80`), **112 MHz** (`MPC5565xxx112`) e **132 MHz** (`MPC5565xxx132`).
 * Confira a marcação física impressa no encapsulamento do MPC5565 da sua placa E83 e meça a frequência do cristal externo antes de programar `FMPLL_SYNCR` (`0xC3F8_0000`). Comece com **80 MHz** (seguro para qualquer grade) antes de escalar para 112/132 MHz.
+* **Confirmado** pela Data Sheet real (`MPC5565.pdf`, Document Number MPC5565, **Rev. 3, maio de 2012** — a mesma revisão citada no cabeçalho deste plano). A Tabela 1 ("Orderable Part Numbers") lista os part numbers exatos: `MPC5565MVZ80/112/132` (encapsulamento 324 PBGA *lead-free*) e `MPC5565MZQ80/112/132` (324 PBGA SnPb), com frequência máxima (`fMAX`) de 82/114/135 MHz respectivamente — as três grades de velocidade do plano batem. A mesma Data Sheet confirma o encapsulamento **324 PBGA** (Fase 1) e as tensões `VDD` (núcleo, 1,5 V) e `VRC33`/`VDDSYN`/`VDD33` (3,3 V) citadas na Fase 1.3 — mas **não usa o termo "LVI" (Low Voltage Interrupt)** em nenhum lugar; o nome oficial NXP para o limiar de tensão do núcleo é `VPOR15` (*Power-On Reset*, 1,5 V) e a tensão de regulação do VRC (`VVRC33REG`, mínimo 3,0 V). Ajustar a terminologia da Fase 1.3 para esses nomes reais, em vez de "LVI".
 
 ### 2.5 Configuração de Pads (SIU — System Integration Unit)
 * Após o reset, os pinos do MPC5565 iniciam em alta impedância ou GPIO. Antes de ativar qualquer periférico, configure os registradores **`SIU_PCR[n]`** (função primária/alternativa `PA`, direção `OBE`/`IBE`, *slew rate* e *pull-up/down*) para os pinos de `eTPU_A`, `eMIOS`, `DSPI` e `FlexCAN`.
@@ -75,6 +79,8 @@ O núcleo **`e200z6`** do MPC5565 opera com o conjunto de instruções **VLE (Va
 ## Fase 3: Configuração do Coprocessador eTPU_A (Conjunto Enxuto)
 
 Conforme o *Engineering Bulletin NXP EB659*, o MPC5565 integra **um módulo `eTPU_A` (1ª geração)** com **32 canais**, **12 KB de Code Memory (SCM)** (`0xC3FD_0000–0xC3FD_2FFF`) e **2,5 KB de Parameter RAM (SDM)**.
+
+* **Confirmado** por leitura integral da `EB659.pdf` (Rev. 1, 11/2006, "MPC5500 Family Overview"): a Tabela 1 (comparação de família) mostra, na coluna MPC5565, `eTPU = 32 channel`, `eTPU_A = Yes`, `eTPU_B = No`, `Code Memory = 12 Kbyte`, `Parameter RAM = 2.5 Kbyte`, `Nexus = Class 3` — número por número idêntico ao citado aqui. O histórico de revisão do próprio documento (Apêndice A.5) registra explicitamente: *"Corrected MPC5565 and MPC5567 block diagrams - only 1 eTPU each"*, reforçando que o MPC5565 tem mesmo só o `eTPU_A`. A mesma tabela confirma `DSPI_A = No`, `DSPI_B/C/D = Yes` (Fase 1.4) e `eQADC = 40 channel`.
 
 ### 3.1 Geração do Microcódigo (AN4907)
 * Utilize a biblioteca oficial **NXP AN4907** (*Engine Control eTPU Library*).
@@ -135,6 +141,7 @@ O MPC5565 possui um bloco **eQADC duplo de 12 bits (40 canais)** com conversão 
 ### 4.3 Fila 0 (Alta Prioridade) — Detonação para Cilindro de 86 mm
 * **Frequência Central ($f_0$):** Para cilindro de **86 mm**, o 2º modo harmônico de ressonância acústica fica em **$f_0 = 6.662\ \text{Hz}$** (evitando ruídos mecânicos de baixa frequência de válvulas/tuchos).
 * **Amostragem ($F_s$):** O canal `KNOCK` do eTPU abre a janela angular (`10°` a `60° DPMS`) e dispara a `CFIFO0` a **$F_s = 50\ \text{kHz}$** ($T_s = 20\ \mu\text{s}$), transferindo as amostras via **eDMA** para a SRAM.
+* **Correção sobre a citação da `AN4209`:** lida por completo, a `AN4209` ("Knock Filter", Rev. 1, 09/2011) é escrita **especificamente para o MPC5674F** e descreve o filtro de detonação usando os **8 blocos de Decimation Filter em hardware** (`DECFILT_A`–`H`) ligados ao `EQADC_A`/`EQADC_B` desse chip — um recurso que **não existe no MPC5565** (zero ocorrências de "decimation" no *Reference Manual Rev. 1.0* do MPC5565; o eQADC de 1ª geração deste chip não tem filtro de decimação embutido). Isso não invalida a abordagem deste plano — o filtro biquad IIR em software (`knock_process_window`, Q15) é justamente o caminho certo **porque** o MPC5565 não tem a alternativa em hardware da `AN4209` — mas a citação da `AN4209` deve ser lida como inspiração de projeto (técnica de filtro de detonação), não como referência de registrador/implementação válida para este chip.
 * **Remoção Dinâmica de Offset DC e Filtro Passa-Banda IIR Biquad (Q15, $f_0 = 6.662\ \text{Hz}$, $Q = 3,5$):**
   * Em vez de subtrair uma constante fixa (`2048`) que sofre deriva térmica nos resistores de bias da E83 e gera transiente inicial (*ringing*) no filtro IIR, calcule a **média DC instantânea da própria janela** antes de filtrar:
 
