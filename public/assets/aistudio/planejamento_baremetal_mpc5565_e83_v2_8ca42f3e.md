@@ -88,6 +88,7 @@ Conforme o *Engineering Bulletin NXP EB659*, o MPC5565 integra **um módulo `eTP
 * Utilize a biblioteca oficial **NXP AN4907** (*Engine Control eTPU Library*).
 * Selecione **estritamente o alvo `eTPU` (1ª geração)** ao gerar/baixar o `etpu_set.h`. Nunca utilize imagens binárias compiladas para `eTPU2` (como de ports MPC5674F), pois opcodes exclusivos do `eTPU2` travam o núcleo do MPC5565.
 * **Separação de arquivos na árvore de build:** No `powerpc-eabivle-gcc`, compile **apenas** os arquivos de host (`etpu_util.c` e as APIs `etpu_<func>.c`) junto com o header `etpu_set.h`. Não inclua os arquivos de microcódigo (`etpuc_*.c`), que são exclusivos do compilador ETEC/CodeWarrior.
+* **Confirmado ao vivo**, usando a ferramenta oficial da NXP (`eTPU Function Selector`, `https://www.nxp.com/webapp/etpu/`, acessada em dezembro/2026): o `MPC5565` está disponível como alvo (`-Select device-` → `MPC5565`) e a própria página informa **12288 Bytes** de memória de código disponível — bate com a `EB659` e o Reference Manual. Essa é a mesma ferramenta citada no catálogo de documentação do usuário para o `AN4687`; existe também uma variante `CodeWarrior eTPU Function Selector` (`/webapp/etpu_cw/`).
 
 ### 3.2 Conjunto Enxuto Definido (~9,0 a 9,5 KB de SCM — cabe nos 12 KB)
 1. **`CRANK` (1 canal):** Roda fônica **60-2**, gerando o relógio angular `TCR2` com interpolação em hardware via **EAC (`TRR`)**.
@@ -96,6 +97,8 @@ Conforme o *Engineering Bulletin NXP EB659*, o MPC5565 integra **um módulo `eTP
 4. **`SPARK` (4 canais):** Controle de *dwell* (tempo) e avanço de ignição (ângulo `TCR2`) com reavaliação dente-a-dente.
 5. **`KNOCK` (1 canal interno/virtual):** Gera a janela angular de detonação (`10°` a `60° DPMS`) por cilindro e dispara gatilhos periódicos a **50 kHz** (`20 µs`) para o `eQADC`.
 6. **`PWM` (2 a 4 canais):** Atuadores auxiliares rápidos (solenoide de boost EBC, VVT, etc.).
+
+* **Medição real (atualiza a estimativa):** marcando no `eTPU Function Selector` da NXP, com alvo `MPC5565`, as funções `ENGINE_POSITION_CRANK` (2184 B) + `ENGINE_POSITION_CAM` (372 B) + `FUEL` (996 B) + `SPARK` (824 B) + `KNOCK_WINDOW` (308 B), a ferramenta mostrou **7100 Bytes restantes** dos 12288 — ou seja, **~5,07 KB usados**, não os "~9,0 a 9,5 KB" estimados aqui (a diferença de 504 B sobre a soma simples das 5 funções é *overhead* fixo que a própria ferramenta adiciona, provavelmente código comum da biblioteca). Somando o `PWM` (392 B, categoria *General Timing*), o total fica em torno de **~5,5 KB** — a folga real dentro dos 12 KB de SCM é bem maior do que o plano original presumia.
 
 ### 3.3 Parâmetros Base para Roda 60-2 (`etpu_crank_config_t`)
 
