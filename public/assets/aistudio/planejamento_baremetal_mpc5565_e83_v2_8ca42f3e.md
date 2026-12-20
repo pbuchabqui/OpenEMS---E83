@@ -381,5 +381,10 @@ Nesta etapa, a lógica de controle do seu projeto STM32 é conectada aos perifé
 - `linker.ld` e `crt0.s` **não existem** no repositório. São trabalho a fazer.
 - O ponto de partida natural é `linker/mpc5674f.ld` e `src/hal/mpc5674/boot.S`, do OpenEMS (porting GPEC2A, Book E). Eles já fazem RCHW, ECC da SRAM e cópia da `.data` sem reescrever a TLB do BAM.
 - Mudam no MPC5565: tamanhos (2 MB/80 KB), endereços de periféricos, FMPLL, `FLASH_BIUCR` e `IVOR`/`INTC`.
-- O `etpu_init.c` existe, mas não compila contra os headers AN4907 e tem erros de unidade e de canal (ver nota de revisão no topo). Tem de ser reescrito a partir do `etpu_gct.c` da AN4908.
+- O `etpu_init.c` foi **reescrito em 2026-12-20** a partir do `etpu_gct.c` da AN4908. O que foi feito:
+  - **Canais:** CRANK no canal 0 e KNOCK no 30, com `#error` se violados. CAM/FUEL/SPARK são provisórios, com `#warning` até `E83_PINOUT_CONFIRMADO`.
+  - **Unidades e endereços:** TCR1 = 40 MHz, todos os tempos via `USEC2TCR1`, endereços do eTPU no MPC5565.
+  - **Segurança:** FUEL e SPARK sobem com `GENERATION_DISABLED`, para não haver *dwell* nem injeção antes do sincronismo.
+  - **Verificação:** compila sem avisos com `powerpc-linux-gnu-gcc-13 -Wall -Wextra` contra os headers AN4907 e o `etpu_set.h` eTPU1. O link parcial fecha (`etpu_code` = 9172 B). Os valores calculados foram conferidos no `qemu-ppc`.
+  - **Não foi executado no chip.** A decisão de fase pelo CAM (`fs_etpu_crank_set_sync`) fica para a aplicação.
 - Faltam no repositório os `etpu_*_auto.h` e o `etpu_set.h` eTPU1. Ambos vêm de `AN4907SW/.../ETPU configuration/cpu/`.
