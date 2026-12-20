@@ -55,8 +55,9 @@ O núcleo **`e200z6`** do MPC5565 opera com o conjunto de instruções **VLE (Va
 ### 2.3 Inicialização da MMU (TLB) e SRAM ECC (80 KB)
 * **Boot via Flash/BAM vs. Boot via JTAG/RAM:** Quando o boot ocorre pela Flash interna via BAM, o próprio BAM pré-configura entradas padrão da MMU. Ao carregar código direto na SRAM via JTAG/debugger (ou ao reconfigurar atributos de cache), configure explicitamente as entradas da `TLB1` em `crt0.s`:
   1. **TLB Entry 1 — SRAM interna (`0x4000_0000`, 80 KB):** Mapear com atributo **Cache Inhibited (`I = 1`)** para garantir coerência total de memória com o **eDMA** (`eQADC` e `DSPI`).
-  2. **TLB Entry 2 — Peripheral Bridge B (`0xFFF0_0000`, 1 MB):** Mapear com **Guarded + Cache Inhibited (`I = 1, G = 1`)** (cobre `SIU`, `eQADC`, `DSPI`, `FlexCAN`, `INTC`, `PIT`).
-  3. **TLB Entry 3 — Peripheral Bridge A (`0xC3F0_0000`, 1 MB):** Mapear com **Guarded + Cache Inhibited (`I = 1, G = 1`)** (cobre `FMPLL`, `eMIOS`, `eTPU_A`).
+  2. **TLB Entry 2 — Peripheral Bridge B (`0xFFF0_0000`, 1 MB):** Mapear com **Guarded + Cache Inhibited (`I = 1, G = 1`)** (cobre `eQADC`, `DSPI`, `FlexCAN`, `INTC`).
+  3. **TLB Entry 3 — Peripheral Bridge A (`0xC3F0_0000`, 1 MB):** Mapear com **Guarded + Cache Inhibited (`I = 1, G = 1`)** (cobre `SIU` (`0xC3F9_0000`), `FMPLL`, `eMIOS`, `eTPU_A`).
+  * **Correção (auditoria contra o *MPC5565 Reference Manual Rev. 1.0*, Tabela 1-3):** o `SIU` fica em `0xC3F9_0000`–`0xC3F9_3FFF`, dentro da **Peripheral Bridge A**, não da Bridge B — a versão anterior deste plano o colocava erroneamente na Bridge B, por contaminação com o mapa de memória do MPC5674F (porting GPEC2A). O MPC5565 também **não tem módulo `PIT`** (não consta na lista de módulos do capítulo 1.4 do manual); esse módulo existe no MPC5674F, não neste chip — ver correção na Fase 4.2 abaixo.
   4. **TLB Entry 0 — Flash interna (`0x0000_0000`, 2 MB):** Mapear com **`VLE = 1`** por último, garantindo que a execução em curso na Flash não seja interrompida.
 * **Limpeza de SRAM para ECC (80 KB completos):** O MPC5565 possui **80 KB de SRAM interna** (`0x4000_0000` a `0x4001_3FFF`) protegida por **ECC**. Antes de acessar qualquer variável em C ou inicializar o *Stack Pointer* (`r1`), preencha todos os **80 KB** (`0x14000` bytes) com zeros usando `e_stmw` em loop (`2560` iterações de 32 bytes) para inicializar os bits de paridade ECC e evitar exceções de *Machine Check* (*NXP AN5200*).
 
@@ -65,7 +66,8 @@ O núcleo **`e200z6`** do MPC5565 opera com o conjunto de instruções **VLE (Va
 * Confira a marcação física impressa no encapsulamento do MPC5565 da sua placa E83 e meça a frequência do cristal externo antes de programar `FMPLL_SYNCR` (`0xC3F8_0000`). Comece com **80 MHz** (seguro para qualquer grade) antes de escalar para 112/132 MHz.
 
 ### 2.5 Configuração de Pads (SIU — System Integration Unit)
-* Após o reset, os pinos do MPC5565 iniciam em alta impedância ou GPIO. Antes de ativar qualquer periférico, configure os registradores **`SIU_PCR[n]`** (função primária/alternativa `PA`, direção `OBE`/`IBE`, *slew rate* e *pull-up/down*) e **`SIU_ISEL`** para os pinos de `eTPU_A`, `eMIOS`, `DSPI` e `FlexCAN`.
+* Após o reset, os pinos do MPC5565 iniciam em alta impedância ou GPIO. Antes de ativar qualquer periférico, configure os registradores **`SIU_PCR[n]`** (função primária/alternativa `PA`, direção `OBE`/`IBE`, *slew rate* e *pull-up/down*) para os pinos de `eTPU_A`, `eMIOS`, `DSPI` e `FlexCAN`.
+* **Correção:** a versão anterior deste plano citava também o registrador `SIU_ISEL` para seleção de entrada. Esse registrador **não existe no MPC5565** (zero ocorrências no *Reference Manual Rev. 1.0*; é um recurso de chips MPC56xx mais novos, como o MPC5674F do porting GPEC2A). No MPC5565, a seleção de função de cada pino é feita só pelo campo `PA` do próprio `SIU_PCR[n]`.
 * **Teste "Hello World":** Suba o **FlexCAN_A** (ou C) transmitindo um frame CAN periódico a 500 kbps para validar clock, MMU, SIU e transceptor CAN antes de acionar saídas de potência.
 
 ---
@@ -124,9 +126,11 @@ O MPC5565 possui um bloco **eQADC duplo de 12 bits (40 canais)** com conversão 
 ### 4.1 Errata Oficial de Silício (`MPC5565ACE`)
 * **Errata `e652`:** O canal interno de calibração de 50% (Canal 42) retorna aproximadamente **20 mV abaixo** do valor real.
 * **Ação obrigatória:** Utilize os canais de calibração de **25% e 75%** com *Long Sample Time* (`LST = 0b10` ou `0b11`, 64 ou 128 ciclos) para calcular o ganho e o *offset* do ADC.
+* **Verificado:** conferido ponto a ponto contra o documento oficial `MPC5565ACE.pdf` (Mask Set Errata for Mask REVA, Rev. 30 APR 2013, NXP). Texto oficial do `e652`: "The 50% reference point will actually return approximately 20mV (after calibration) lower than the expected 50% of difference between VRH and VRL. Workaround: Do not use the 50% point to calibrate the ADC. Only use the 25% and 75% points for calibration." O `e651` vizinho confirma a exigência de `LST` de 64/128 ciclos para o canal de 25% (canal 44). A mesma errata confirma de forma independente a SRAM de **80 KB** (`e4026`: "SRAM size is now 80 Kbytes instead of 64K") e não lista nenhum erratum sobre `PIT` ou `SIU_ISEL`, reforçando que esses dois módulos não existem no MPC5565.
 
 ### 4.2 Fila 1 — Sensores Gerais (MAP 3/4 bar, TPS1/2, APP1/2, ECT, IAT, Bateria)
-* Configure a `CFIFO1` disparada periodicamente por timer (PIT) a cada **1 ms**, com o **eDMA** transferindo os resultados da `RFIFO1` direto para um vetor na SRAM (na seção `.dma_buffers` não cacheada).
+* Configure a `CFIFO1` disparada periodicamente a cada **1 ms**, com o **eDMA** transferindo os resultados da `RFIFO1` direto para um vetor na SRAM (na seção `.dma_buffers` não cacheada).
+* **Correção:** a versão anterior citava um módulo `PIT` (*Periodic Interrupt Timer*) como fonte do disparo periódico. O MPC5565 **não tem módulo PIT** — ele não consta na lista de módulos do capítulo 1.4 do *Reference Manual Rev. 1.0* (existe no MPC5674F, usado no porting GPEC2A, não aqui). No MPC5565, gere o disparo periódico por um canal do **eMIOS** em modo contador/*Modulus Counter* (ou por um canal eTPU dedicado), não por um PIT inexistente.
 
 ### 4.3 Fila 0 (Alta Prioridade) — Detonação para Cilindro de 86 mm
 * **Frequência Central ($f_0$):** Para cilindro de **86 mm**, o 2º modo harmônico de ressonância acústica fica em **$f_0 = 6.662\ \text{Hz}$** (evitando ruídos mecânicos de baixa frequência de válvulas/tuchos).
