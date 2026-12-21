@@ -32,7 +32,7 @@ firmware/
   etpu/lib/           → API C da biblioteca eTPU da AN4907 (NXP) + knock_filter.c
   etpu/e83/           → etpu_init.c da placa E83
   mpc5565/            → crt0.S, linker, clock, flash_biu, check.sh
-public/assets/aistudio/  → plano completo, PDF e legado AI Studio (não usado pelo build)
+public/assets/aistudio/  → plano completo e PDF de análise (export AI Studio)
 src/                  → scaffold React (AI Studio) — não usado pelo firmware
 ```
 

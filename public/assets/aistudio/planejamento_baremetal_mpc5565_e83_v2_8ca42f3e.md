@@ -309,7 +309,7 @@ struct crank_config_t crank_config = {
 };
 ```
 
-* **A ordem dos campos importa:** as structs da AN4907 têm membros `const`. A inicialização posicional acima segue a declaração de `etpu_crank_ea0662ff.h`. A inicialização designada também funciona em C99, mas precisa nomear `log_tooth_periods` (com "s").
+* **A ordem dos campos importa:** as structs da AN4907 têm membros `const`. A inicialização posicional acima segue a declaração de `firmware/etpu/lib/etpu_crank.h`. A inicialização designada também funciona em C99, mas precisa nomear `log_tooth_periods` (com "s").
 * **`gap_ratio` para 60-2:** o período da falha é ~3× o de um dente, e `0,6 × 3 = 1,8 > 1` detecta com folga mesmo com aceleração forte na partida. O demo usa 0,6 com 36-1 (falha de 2×, `0,6 × 2 = 1,2`). Para 60-2 há margem para baixar até ~0,45, se aparecerem falsas detecções.
 * **Unidades nas demais funções:** todo tempo em `USEC2TCR1`/`MSEC2TCR1` (inclusive `KNOCK.trigger_period = USEC2TCR1(20)` = 800 ticks a 40 MHz). Todo ângulo em `DEG2TCR2`, dentro de 0..12000. `tdc_angle` dos cilindros 1-3-4-2 = `DEG2TCR2(0/180/360/540)`. Os ângulos de `FUEL`/`SPARK` relativos ao TDC são `int24` (positivo = antes do PMS).
 
@@ -470,7 +470,7 @@ Nesta etapa, a lógica de controle do seu projeto STM32 é conectada aos perifé
   - As instruções foram auditadas contra o e200z6RM: todas suportadas (Fase 2.1).
   
   Detalhes na Fase 2.3.
-- **Local dos fontes eTPU (2026-12-21):** a biblioteca da AN4907 está em `firmware/etpu/lib/` e o `etpu_init.c` em `firmware/etpu/e83/`, com nomes sem o sufixo de hash. São os únicos que o `check.sh` lê. As cópias com hash em `public/assets/aistudio/` ficam só como legado: edite os de `firmware/etpu/`. O mapeamento está em `firmware/etpu/ORIGEM.txt`.
+- **Local dos fontes eTPU (2026-12-21):** a biblioteca da AN4907 está em `firmware/etpu/lib/` e o `etpu_init.c` em `firmware/etpu/e83/`, com nomes sem o sufixo de hash. São os únicos que o `check.sh` lê. As cópias com hash que ficavam em `public/assets/aistudio/` foram removidas no mesmo dia (estão no histórico do git). O mapeamento está em `firmware/etpu/ORIGEM.txt`.
 - O `etpu_init.c` foi **reescrito em 2026-12-20** a partir do `etpu_gct.c` da AN4908. O que foi feito:
   - **Canais:** CRANK no canal 0 e KNOCK no 30, com `#error` se violados. CAM/FUEL/SPARK são provisórios, com `#warning` até `E83_PINOUT_CONFIRMADO`.
   - **Unidades e endereços:** TCR1 = 40 MHz, todos os tempos via `USEC2TCR1`, endereços do eTPU no MPC5565.

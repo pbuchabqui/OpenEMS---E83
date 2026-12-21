@@ -1,7 +1,9 @@
 Origem dos arquivos em firmware/etpu/
 =====================================
 Copiados de public/assets/aistudio/ (export AI Studio com hash no nome)
-para nomes canonicos. Conteudo NXP: DO NOT EDIT / All Rights Reserved.
+para nomes canonicos, sem alteracao (conferido com cmp). As copias com
+hash foram removidas de public/assets/aistudio/ em 2026-12-21; estao no
+historico do git (commit d6439fa e anteriores). Conteudo NXP: DO NOT EDIT / All Rights Reserved.
 
 Mapeamento (origem → destino):
 
@@ -22,8 +24,8 @@ Mapeamento (origem → destino):
   etpu_struct_bb264258.h   → lib/etpu_struct.h
   knock_filter_7aecd327.c  → lib/knock_filter.c   (codigo proprio OpenEMS)
   etpu_init_60383a30.c     → e83/etpu_init.c      (init especifico E83)
+  readme_d367190a.txt      → lib/readme_etpu_util.txt (readme NXP do etpu_util 3.2)
 
 Headers gerados (*_auto.h, etpu_set.h, typedefs.h) permanecem em firmware/etpu1/.
 
-Os arquivos em public/assets/aistudio/ sao legado e NAO sao usados pelo build/check.
 Edite apenas firmware/etpu/lib e firmware/etpu/e83.
