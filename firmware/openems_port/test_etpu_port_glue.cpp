@@ -5,6 +5,7 @@
 // no eTPU; o CAM sobrescreve (=) e zera. NAO prova nada sobre o eTPU real.
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 #include "drv/ckp.h"
 #include "engine/calibration.h"
@@ -12,6 +13,7 @@
 #include "engine/engine_config.h"
 #include "hal/timer.h"
 
+#include "etpu_port.h"
 #include "etpu_port_math.h"
 
 extern "C" {
@@ -37,8 +39,18 @@ uint64_t tb = 0u;
 int set_sync_calls = 0;
 uint32_t set_sync_adj = 0u;
 int clear_flag_calls = 0;
-uint32_t intc_vector = 0u, intc_prio = 0u;
-e83_isr_t isr = nullptr;
+e83_isr_t isr_by_src[256];
+uint32_t prio_by_src[256];
+e83_isr_t isr = nullptr;  // CRANK (fonte 68)
+// Escritas no SIU/eMIOS, em ordem: 'P' = PCR, 'G' = GPDO, 'E' = eMIOS (a = n do pad ou offset, b = valor).
+struct Ev {
+    char kind;
+    uint32_t a, b;
+    bool operator==(const Ev& o) const { return kind == o.kind && a == o.a && b == o.b; }
+};
+std::vector<Ev> ev;
+int prime_calls = 0;
+ems::drv::CkpSnapshot prime_snap{};
 bool started = false;
 int fuel_cfg_calls[4], fuel_upd_calls[4], spark_calls[4];
 struct fuel_config_t fuel_last[4];
@@ -63,10 +75,10 @@ struct eTPU_struct* eTPU = &g_etpu_regs;
 struct crank_instance_t crank_instance = {ETPU_CH_CRANK, 0, FS_ETPU_CRANK_FM0_USE_TRANS_FALLING, 58, 2, 120, 100,
                                           0, 0, 0, 0, 0, 0, 0, g_dummy_cpba, nullptr};
 struct cam_instance_t cam_instance = {ETPU_CH_CAM, 0, CAM_LOG_SIZE, g_dummy_cpba, fake::cam_log};
-struct fuel_instance_t fuel_1_instance = {ETPU_CH_FUEL_1, 0, 0, 0, g_dummy_cpba};
-struct fuel_instance_t fuel_2_instance = {ETPU_CH_FUEL_2, 0, 0, 0, g_dummy_cpba};
-struct fuel_instance_t fuel_3_instance = {ETPU_CH_FUEL_3, 0, 0, 0, g_dummy_cpba};
-struct fuel_instance_t fuel_4_instance = {ETPU_CH_FUEL_4, 0, 0, 0, g_dummy_cpba};
+struct fuel_instance_t fuel_1_instance = {ETPU_CH_FUEL_1, 0, FS_ETPU_FUEL_FM0_ACTIVE_HIGH, 0, g_dummy_cpba};
+struct fuel_instance_t fuel_2_instance = {ETPU_CH_FUEL_2, 0, FS_ETPU_FUEL_FM0_ACTIVE_HIGH, 0, g_dummy_cpba};
+struct fuel_instance_t fuel_3_instance = {ETPU_CH_FUEL_3, 0, FS_ETPU_FUEL_FM0_ACTIVE_HIGH, 0, g_dummy_cpba};
+struct fuel_instance_t fuel_4_instance = {ETPU_CH_FUEL_4, 0, FS_ETPU_FUEL_FM0_ACTIVE_HIGH, 0, g_dummy_cpba};
 struct fuel_config_t fuel_config = {};
 struct spark_instance_t spark_1_instance = {ETPU_CH_SPARK_1, 0, 0, 0, g_dummy_cpba, g_dummy_cpba};
 struct spark_instance_t spark_2_instance = {ETPU_CH_SPARK_2, 0, 0, 0, g_dummy_cpba, g_dummy_cpba};
@@ -124,13 +136,24 @@ uint32_t fs_etpu_spark_config(struct spark_instance_t* p, struct spark_config_t*
 int32_t e83_etpu_init(void) { return 0; }
 void e83_etpu_start(void) { fake::started = true; }
 int32_t e83_intc_install(uint32_t v, e83_isr_t isr, uint32_t p) {
-    fake::intc_vector = v;
-    fake::isr = isr;
-    fake::intc_prio = p;
+    fake::isr_by_src[v & 0xFFu] = isr;
+    fake::prio_by_src[v & 0xFFu] = p;
+    if (v == 68u) { fake::isr = isr; }
     return E83_INTC_OK;
 }
 uint64_t e83_tb_read(void) { return fake::tb; }
+void e83_test_pcr_write(uint16_t pcr, uint16_t v) { fake::ev.push_back({'P', pcr, v}); }
+void e83_test_gpdo_write(uint16_t gpio, uint8_t v) { fake::ev.push_back({'G', gpio, v}); }
+void e83_test_emios_write(uint32_t off, uint32_t v) { fake::ev.push_back({'E', off, v}); }
 }  // extern "C"
+
+// Hook de dente do OpenEMS (quick_crank.cpp, nao linkado aqui).
+namespace ems::drv {
+void prime_on_tooth(const CkpSnapshot& snap) noexcept {
+    ++fake::prime_calls;
+    fake::prime_snap = snap;
+}
+}  // namespace ems::drv
 
 // Definidos no OpenEMS (engine_config.cpp, calibration.cpp), que este teste nao linka.
 namespace ems::engine::cfg { EngineConfigRam g_eng_cfg{}; }
@@ -148,16 +171,62 @@ static int g_fail = 0, g_pass = 0;
 static void commit(int32_t adv, uint32_t dwell, uint32_t pw) {
     ecu_sched_commit_calibration_pair_x10(adv, dwell, pw, 380u, 0u, 1u);
 }
+static E83PrimeDiag prime_diag() {
+    E83PrimeDiag d{};
+    e83_prime_diag(&d);
+    return d;
+}
+static bool ev_is(const std::vector<fake::Ev>& want) {
+    if (fake::ev == want) { return true; }
+    std::printf("  escritas (%zu):", fake::ev.size());
+    for (const auto& e : fake::ev) { std::printf(" %c%x=%x", e.kind, e.a, e.b); }
+    std::printf("\n");
+    return false;
+}
+constexpr uint32_t kCcr15 = 0x20Cu, kCadr15 = 0x200u, kCsr15 = 0x210u;
+constexpr uint32_t kCcrMc = 0x02020610u;   // UCPREN, FEN, BSL = 11, MC para cima com clock interno
+// Escritas de um prime nos cilindros de mask com largura pw.
+static std::vector<fake::Ev> ev_prime_on(uint8_t mask, uint32_t pw) {
+    std::vector<fake::Ev> v;
+    for (uint32_t c = 0u; c < 4u; ++c) {
+        if (((mask >> c) & 1u) == 0u) { continue; }
+        v.push_back({'P', 116u + c, 0x0200u});   // pad em GPIO de saida (mostra o GPDO, em 0)
+        v.push_back({'G', 116u + c, 1u});        // injetor aberto
+    }
+    v.push_back({'E', kCcr15, 0u});
+    v.push_back({'E', kCadr15, pw});
+    v.push_back({'E', kCsr15, 0x80008001u});
+    v.push_back({'E', kCcr15, kCcrMc});
+    return v;
+}
+static std::vector<fake::Ev> ev_prime_off(uint8_t mask) {
+    std::vector<fake::Ev> v;
+    for (uint32_t c = 0u; c < 4u; ++c) {
+        if (((mask >> c) & 1u) == 0u) { continue; }
+        v.push_back({'G', 116u + c, 0u});        // fecha antes de devolver o pad ao eTPU
+        v.push_back({'P', 116u + c, 0x0600u});
+    }
+    v.push_back({'E', kCcr15, 0u});
+    v.push_back({'E', kCsr15, 0x80008001u});
+    return v;
+}
 
 int main() {
     ems::engine::cfg::g_eng_cfg.trigger_tooth0_engine_deg = 636u;   // dente 0 a 636 graus = TCR2 10600
 
-    // Partida do hardware: IRQ do CRANK na fonte 68.
+    // Partida do hardware: IRQ do CRANK na fonte 68; pads dos injetores no eTPU (GPDO = 0 antes do PCR), eMIOS a
+    // 1 us por tick (GPREN, GPRE = 79) e IRQ do eMIOS 15 na fonte 66, acima do CRANK.
     ECU_Hardware_Init();
-    EXPECT_EQ(fake::intc_vector, 68u);
-    EXPECT_EQ(fake::intc_prio, 12u);
     EXPECT_EQ(fake::isr != nullptr, true);
+    EXPECT_EQ(fake::prio_by_src[68], 12u);
+    EXPECT_EQ(fake::isr_by_src[66] != nullptr, true);
+    EXPECT_EQ(fake::prio_by_src[66], 13u);
     EXPECT_EQ(fake::started, true);
+    const bool init_ok = ev_is({{'G', 116u, 0u}, {'P', 116u, 0x0600u}, {'G', 117u, 0u}, {'P', 117u, 0x0600u},
+                                {'G', 118u, 0u}, {'P', 118u, 0x0600u}, {'G', 119u, 0u}, {'P', 119u, 0x0600u},
+                                {'E', 0u, 0x04004F00u}});
+    EXPECT_EQ(init_ok, true);
+    const e83_isr_t emios_isr = fake::isr_by_src[66];
 
     // SEEK.
     ems::drv::CkpSnapshot s = ems::drv::ckp_snapshot();
@@ -175,6 +244,82 @@ int main() {
     EXPECT_EQ(s.tooth_period_ns, 1000000u);
     EXPECT_EQ(s.cmp_confirms, 0u);
     EXPECT_EQ(ems::drv::g_diag_isr_count - edges0, 1u);
+
+    // Prime: um prime_on_tooth por dente novo. A 1a mudanca (vinda do SEEK) conta 1; depois a diferenca do
+    // tooth_counter_gap, com a volta em 58.
+    EXPECT_EQ(fake::prime_calls, 1);
+    EXPECT_EQ(fake::prime_snap.tooth_period_ns, 1000000u);
+    EXPECT_EQ(static_cast<int>(fake::prime_snap.state), static_cast<int>(SyncState::HALF_SYNC));
+    fake::crank.counter_gap = 8u;
+    (void)ems::drv::ckp_snapshot();
+    EXPECT_EQ(fake::prime_calls, 4);
+    (void)ems::drv::ckp_snapshot();                 // nada mudou
+    EXPECT_EQ(fake::prime_calls, 4);
+    fake::crank.counter_gap = 57u;
+    (void)ems::drv::ckp_snapshot();
+    fake::crank.counter_gap = 2u;                   // 57 -> 58 -> (falha) 1 -> 2
+    (void)ems::drv::ckp_snapshot();
+    EXPECT_EQ(fake::prime_calls, 4 + 49 + 3);
+
+    // Pedido do OpenEMS em meio sincronismo: came de nivel nao confirmado (kUnknown) -> os 4. Ordem: PCR para
+    // GPIO e depois GPDO = 1 em cada pad; eMIOS com o A escrito em modo GPIO e MC por ultimo.
+    fake::ev.clear();
+    ecu_sched_fire_prime_pulse(12000u);
+    EXPECT_EQ(ev_is(ev_prime_on(0x0Fu, 12000u)), true);
+    EXPECT_EQ(prime_diag().fired, 1u);
+    EXPECT_EQ(prime_diag().active_mask, 0x0Fu);
+    // Outro pedido com o prime ativo: recusado, nada escrito.
+    fake::ev.clear();
+    ecu_sched_fire_prime_pulse(12000u);
+    EXPECT_EQ(fake::ev.size(), 0u);
+    EXPECT_EQ(prime_diag().refused, 1u);
+    // IRQ do eMIOS: para o canal, e por pad GPDO = 0 antes de devolver ao eTPU.
+    fake::ev.clear();
+    emios_isr();
+    std::vector<fake::Ev> want = {{'E', kCcr15, 0u}, {'E', kCsr15, 0x80008001u}};
+    for (const auto& e : ev_prime_off(0x0Fu)) { want.push_back(e); }
+    EXPECT_EQ(ev_is(want), true);
+    EXPECT_EQ(prime_diag().active_mask, 0u);
+    // Teto de 30 ms, como o STM32.
+    fake::ev.clear();
+    ecu_sched_fire_prime_pulse(90000u);
+    EXPECT_EQ(fake::ev.size() > 9u && fake::ev[9].b == 30000u, true);
+    emios_isr();
+    // Retaguarda: sem IRQ do eMIOS, o watchdog_poll fecha 1 ms depois do fim previsto (5 ms + 1 ms).
+    ecu_sched_fire_prime_pulse(5000u);
+    fake::tb += 5u * 80000u + 40000u;               // 5,5 ms
+    fake::ev.clear();
+    ecu_sched_watchdog_poll();
+    EXPECT_EQ(fake::ev.size(), 0u);
+    EXPECT_EQ(prime_diag().active_mask, 0x0Fu);
+    fake::tb += 80000u;                             // 6,5 ms
+    ecu_sched_watchdog_poll();
+    EXPECT_EQ(ev_is(ev_prime_off(0x0Fu)), true);
+    EXPECT_EQ(prime_diag().backstop, 1u);
+    // Mascara de corte: os cilindros cortados ficam de fora; tudo cortado = recusado.
+    ecu_sched_set_inj_inhibit_mask(0x05u);
+    fake::ev.clear();
+    ecu_sched_fire_prime_pulse(4000u);
+    EXPECT_EQ(ev_is(ev_prime_on(0x0Au, 4000u)), true);
+    EXPECT_EQ(prime_diag().last_mask, 0x0Au);
+    fake::ev.clear();
+    ecu_sched_on_stall();                           // estol com prime ativo: fecha
+    const bool off_first = fake::ev.size() >= 4u && fake::ev[0] == fake::Ev{'G', 117u, 0u} &&
+                           fake::ev[1] == fake::Ev{'P', 117u, 0x0600u};
+    EXPECT_EQ(off_first, true);
+    EXPECT_EQ(prime_diag().active_mask, 0u);
+    ecu_sched_set_inj_inhibit_mask(0x0Fu);
+    const uint32_t refused0 = prime_diag().refused;
+    ecu_sched_fire_prime_pulse(4000u);
+    EXPECT_EQ(prime_diag().refused, refused0 + 1u);
+    ecu_sched_set_inj_inhibit_mask(0u);
+    // Sem pedido (pw 0) nada acontece; teste de saidas fecha um prime ativo.
+    fake::ev.clear();
+    ecu_sched_fire_prime_pulse(0u);
+    EXPECT_EQ(fake::ev.size(), 0u);
+    ecu_sched_fire_prime_pulse(4000u);
+    ecu_sched_test_all_outputs_safe();
+    EXPECT_EQ(prime_diag().active_mask, 0u);
 
     // PRE_FULL_SYNC com duas subidas no log: ruido, sem set_sync.
     fake::crank.eng_pos = FS_ETPU_ENG_POS_PRE_FULL_SYNC;
@@ -225,6 +370,24 @@ int main() {
     EXPECT_EQ(fake::fuel_last[0].angle_normal_end, 6333);
     EXPECT_EQ(fake::fuel_last[0].injection_time, 80000u);
     EXPECT_EQ(fake::fuel_last[0].generation_disable, FS_ETPU_FUEL_GENERATION_ALLOWED);
+
+    // Prime em FULL_SYNC: recusado (o FUEL ja injeta; trocar o pad cortaria um pulso).
+    fake::ev.clear();
+    ecu_sched_fire_prime_pulse(4000u);
+    EXPECT_EQ(fake::ev.size(), 0u);
+    // Prime em PRE_FULL_SYNC que atravessa a entrada em FULL_SYNC: o FUEL dos cilindros no prime fica desligado
+    // enquanto o pad esta em GPIO e volta no commit seguinte ao fim.
+    fake::crank.eng_pos = FS_ETPU_ENG_POS_PRE_FULL_SYNC;
+    ecu_sched_fire_prime_pulse(4000u);
+    EXPECT_EQ(prime_diag().active_mask, 0x0Fu);
+    fake::crank.eng_pos = FS_ETPU_ENG_POS_FULL_SYNC;
+    commit(100, 62500u, 125000u);
+    EXPECT_EQ(fake::fuel_last[0].generation_disable, FS_ETPU_FUEL_GENERATION_DISABLED);
+    EXPECT_EQ(fake::fuel_last[3].generation_disable, FS_ETPU_FUEL_GENERATION_DISABLED);
+    emios_isr();
+    commit(100, 62500u, 125000u);
+    EXPECT_EQ(fake::fuel_last[0].generation_disable, FS_ETPU_FUEL_GENERATION_ALLOWED);
+    EXPECT_EQ(fake::fuel_last[3].generation_disable, FS_ETPU_FUEL_GENERATION_ALLOWED);
 
     // Mesmo commit: nada reescrito. So o pulso muda: update_injection_time, sem fuel_config.
     fake::clear_calls();

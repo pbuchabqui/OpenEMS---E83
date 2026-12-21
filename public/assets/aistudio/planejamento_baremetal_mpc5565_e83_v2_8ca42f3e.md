@@ -547,7 +547,17 @@ Nesta etapa, a lógica de controle do seu projeto STM32 é conectada aos perifé
       - Pausa de 1° no período de dente atual e limite de 18° ATDC a partir da faísca principal (com o retardo do cilindro), com o span arredondado para cima, como no STM32.
       - A ordem OFF → ON de cada faísca extra foi conferida no microcódigo (`etpuc_spark.c`, `SPARK_ScheduleMultiPulse_NoReturn`).
       - Com 3 ms e 10° de avanço, cabem 2 extras a 600 rpm, 1 a 1000 rpm e nenhuma a 1500 rpm (o teto do OpenEMS).
-    - Prime pulse e teste de saídas são no-op contados. Não reiniciam o chip, porque vêm de comando da UI.
+    - Prime pulse no estilo da MS42, decidido pelo usuário em 2026-12-21 (Funktionsrahmen da MS42, cap. 2, 2.2.1.1.1: primeira injeção no evento de sincronismo, em grupo escolhido pelo nível do came):
+      - O OpenEMS continua decidindo a largura (curva de partida + tempo morto, teto `crank_prime_max_pw_us`) e os bloqueios (flood clear, proteções, limitador, teste de saídas). O adaptador decide só quando e em quais injetores.
+      - `prime_on_tooth` é chamado de `refresh()`, um por dente novo (diferença do `tooth_counter_gap`). Em SEEK vai com período 0: o OpenEMS só marca atividade e não conta. Com isso o pedido chega `crank_prime_tooth` dentes depois da falha.
+      - O pedido só é atendido em `FIRST_HALF_SYNC` ou `PRE_FULL_SYNC`. Em `FULL_SYNC` é recusado, porque o FUEL já injeta e trocar o pad cortaria um pulso agendado.
+      - Grupo: os 2 cilindros cuja admissão (PMS − 360°) começa nos próximos 360° (`prime_group_mask`), pela volta que o nível do came indica (IPS do canal CAM). Com `kPrimeCamLevel = kUnknown`, que é o padrão, vão os 4. A máscara de corte vale; a largura é por injetor.
+      - Pads do injetor em GPIO durante o pulso: PCR primeiro e GPDO = 1 depois; no fim, GPDO = 0 e depois o PCR volta ao eTPU (o RM diz que o GPDO não vale com o pad em outra função). Exige injetor ativo em nível alto (`FS_ETPU_FUEL_FM0_ACTIVE_HIGH`).
+      - O eMIOS 15 em modo MC (sem saída, 1 µs por tick, fonte 66 do INTC, prioridade 13) termina o pulso. `ecu_sched_watchdog_poll` é a retaguarda: fecha 1 ms depois do previsto. Estol e teste de saídas também fecham.
+      - O FUEL de um cilindro no prime fica desligado até o pad voltar; volta no commit seguinte.
+      - Não portado da MS42: a curva `TIPR_CST` própria, o fator de nova partida, a altitude e o rearme por chave desligada. São calibração e lógica do OpenEMS, que é só leitura.
+      - Desligado (`E83_INJ_PADS_VERIFIED = 0`) até a matriz de pinos confirmar os pads: com 0 é no-op contado e nenhum pad é escrito. O teste de host roda com 1.
+    - Teste de saídas é no-op contado. Não reinicia o chip, porque vem de comando da UI.
     - Janela do came e skip após silêncio são ignorados (a biblioteca não traz `update_cam_window`).
     - A polaridade do CRANK é fixa no `etpu_init.c`; a do came vale na decodificação.
     - Diagnósticos só do backend de software (fila, osciloscópio, contadores de pino, `gap_diag`) devolvem zero.
@@ -561,4 +571,8 @@ Nesta etapa, a lógica de controle do seu projeto STM32 é conectada aos perifé
     - Conferir no motor que o `tcr2_adjustment` põe o PMS do cilindro 0 no TCR2 0.
     - As janelas de KNOCK do `etpu_init.c` estão na ordem de ignição (1, 3, 4, 2), e o `g_cyl_retard_x10` é indexado por cilindro. Quem ligar o knock tem de mapear a janela i para o cilindro certo.
     - Ângulos de saída: FUEL em [0°, 720°), como os 380° do `etpu_init.c`; SPARK em (−360°, 360°].
-  - **Tamanho.** Com o adaptador, o teste de link dá Flash 180.180 B (8%) e RAM 41.912 B (56% dos 72 KB fora a pilha). São 100 mnemônicos, todos do e200z6. Os stubs ficam só com as 62 funções de HAL e as 4 variáveis do `main`.
+    - Prime: conferir `kInjPad` (provisório: ETPUA[2..5] em PCR116..119, PA = 01; alternativa PCR181..184, PA = 10), o SRC/ODE do PCR e depois ligar `E83_INJ_PADS_VERIFIED`.
+    - Prime: medir o came. Só um came de nível (meia lua) permite trocar `kPrimeCamLevel` de `kUnknown`; num came estreito o nível na falha é o mesmo nas duas voltas.
+    - Prime: conferir que a matriz de pinos não usa o eMIOS 15. Os drivers futuros do eMIOS têm de manter o GPRE em 1 µs por tick.
+    - O port do `main` tem de chamar `ecu_sched_watchdog_poll` do tick de 1 ms (`e83_tick_hook`), como o STM32 do SysTick.
+  - **Tamanho.** Com o adaptador e o prime, o teste de link dá Flash 180.788 B (8%) e RAM 41.928 B (56% dos 72 KB fora a pilha). São 100 mnemônicos, todos do e200z6. Os stubs ficam só com as 62 funções de HAL e as 4 variáveis do `main`.

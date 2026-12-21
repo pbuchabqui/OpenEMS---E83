@@ -22,8 +22,12 @@
  * Diferencas de comportamento em relacao ao backend TIM5 (todas no plano, Artefatos):
  *   - sem pre-sincronismo: injecao e centelha so com FULL_SYNC (o eTPU nao gera saida antes); a partida
  *     perde as voltas de wasted spark e injecao simultanea;
- *   - prime pulse e teste de saidas (bancada) sao no-op contados; nao reiniciam o chip, porque vem de comando
- *     da UI;
+ *   - prime pulse no estilo da MS42, e nao o tiro cego do STM32 nos 4 injetores: o pedido do OpenEMS (que
+ *     decide quantidade e bloqueios) so e atendido depois da falha (meio sincronismo), nos 2 cilindros cuja
+ *     admissao vem a seguir se o nivel do came disser a volta (kPrimeCamLevel), senao nos 4. Pads do injetor
+ *     viram GPIO durante o pulso; o eMIOS termina o pulso e o watchdog_poll e a retaguarda. Desligado ate os
+ *     pads serem confirmados na bancada (E83_INJ_PADS_VERIFIED);
+ *   - teste de saidas (bancada) e no-op contado; nao reinicia o chip, porque vem de comando da UI;
  *   - corte por cilindro = generation_disable do canal (o pulso em curso termina), como o contrato pede;
  *   - multi-spark: carga entre faiscas de pelo menos 3 ms (piso da E83, acima do 2,8 ms a 12 V do OpenEMS),
  *     pausa de 1 grau e limite ATDC como no STM32, calculados por cilindro a cada commit (mspark_plan);
@@ -39,6 +43,7 @@
 #include "engine/engine_config.h"
 #include "hal/timer.h"
 
+#include "etpu_port.h"
 #include "etpu_port_math.h"
 
 extern "C" {
@@ -47,10 +52,57 @@ extern "C" {
 #include "timebase.h"
 }
 
+// [BANCADA] 1 depois de conferir kInjPad (pad, PA e valor de PCR de cada injetor) na matriz de pinos. Com 0 o
+// prime e um no-op contado e nenhum pad e escrito (a politica do adaptador: pads so com a matriz confirmada).
+#ifndef E83_INJ_PADS_VERIFIED
+#define E83_INJ_PADS_VERIFIED 0
+#endif
+
+#if defined(E83_HOST_TEST)
+// Teste de host: as escritas no SIU e no eMIOS vao para o teste, que registra a ordem.
+extern "C" void e83_test_pcr_write(uint16_t pcr, uint16_t value);
+extern "C" void e83_test_gpdo_write(uint16_t gpio, uint8_t value);
+extern "C" void e83_test_emios_write(uint32_t offset, uint32_t value);
+#endif
+
 namespace port = e83::port;
 namespace si = ems::engine::sched_internal;
 
 namespace {
+
+// ---- prime: pads, nivel do came e eMIOS ----
+constexpr bool kInjPadsVerified = E83_INJ_PADS_VERIFIED != 0;
+struct InjPad {
+    uint16_t pcr;      // n do SIU_PCR = n do GPIO
+    uint8_t pa_etpu;   // PA que liga o pad ao canal FUEL
+};
+// [BANCADA] provisorio: ETPUA[2..5] nos pads proprios (PCR116..119, PA = 01). Alternativa: pads do eMIOS 2..5
+// (PCR181..184, PA = 10). Os static_assert so garantem que o pad leva o canal FUEL certo.
+constexpr InjPad kInjPad[4] = {{116u, 1u}, {117u, 1u}, {118u, 1u}, {119u, 1u}};
+static_assert(port::pad_routes_etpua(kInjPad[0].pcr, kInjPad[0].pa_etpu, ETPU_CH_FUEL_1), "pad do injetor 1");
+static_assert(port::pad_routes_etpua(kInjPad[1].pcr, kInjPad[1].pa_etpu, ETPU_CH_FUEL_2), "pad do injetor 2");
+static_assert(port::pad_routes_etpua(kInjPad[2].pcr, kInjPad[2].pa_etpu, ETPU_CH_FUEL_3), "pad do injetor 3");
+static_assert(port::pad_routes_etpua(kInjPad[3].pcr, kInjPad[3].pa_etpu, ETPU_CH_FUEL_4), "pad do injetor 4");
+// Saida, sem pull, slew minimo (SRC = 00). [BANCADA] SRC/ODE conforme o driver do injetor.
+constexpr uint16_t pcr_etpu(uint8_t c) noexcept { return port::pcr_pa(kInjPad[c].pa_etpu) | port::kPcrObe; }
+constexpr uint16_t kPcrGpioOut = port::pcr_pa(0u) | port::kPcrObe;
+// O cilindro c do adaptador tem de ser o cilindro c do OpenEMS (mesmo PMS).
+static_assert(port::kCylTdcDeg[0] == ems::engine::cfg::cyl_tdc_deg(0) &&
+                  port::kCylTdcDeg[1] == ems::engine::cfg::cyl_tdc_deg(1) &&
+                  port::kCylTdcDeg[2] == ems::engine::cfg::cyl_tdc_deg(2) &&
+                  port::kCylTdcDeg[3] == ems::engine::cfg::cyl_tdc_deg(3),
+              "PMS dos FUEL do etpu_init.c diferente do cyl_tdc_deg do OpenEMS");
+// [BANCADA] so muda de kUnknown com o came medido: um came estreito tem o mesmo nivel na falha das duas voltas
+// e escolheria sempre o mesmo grupo. O nivel e o IPS do canal CAM (pino filtrado, depois do condicionador).
+constexpr port::PrimeCamLevel kPrimeCamLevel = port::PrimeCamLevel::kUnknown;
+// Canal do eMIOS que mede o pulso: modo MC, sem saida (o PCR dele nao e tocado). Fonte do INTC 51 + n so vale
+// ate o canal 15 (RM tabela 10-9). [BANCADA] conferir que a matriz de pinos nao usa o eMIOS 15.
+constexpr uint8_t kEmiosPrimeCh = 15u;
+static_assert(kEmiosPrimeCh <= 15u, "fonte do INTC do eMIOS: 51 + n so ate o canal 15");
+constexpr uint32_t kEmiosPrimeIntcSource = 51u + kEmiosPrimeCh;
+constexpr uint32_t kEmiosIrqPriority = 13u;  // acima do CRANK: o fim do pulso nao espera
+constexpr uint32_t kPrimeMaxUs = 30000u;     // mesmo teto do STM32
+constexpr uint32_t kPrimeBackstopMarginSched = port::kSchedHz / 1000u;  // 1 ms alem do fim previsto
 
 constexpr uint32_t kCrankIrqPriority = 12u;  // acima do resto; o DEC (base de tempo) nao passa pelo INTC
 constexpr uint8_t kEngPosSeek = FS_ETPU_ENG_POS_SEEK;
@@ -76,6 +128,7 @@ bool s_stall_latched = false;
 uint8_t s_prev_state = 0xFFu;
 uint32_t s_prev_period = 0u;
 uint8_t s_prev_counter = 0xFFu;
+uint8_t s_prev_gap_counter = 0xFFu;
 uint8_t s_prev_cam_idx = 0u;
 uint8_t s_prev_cycle_counter = 0u;
 
@@ -117,8 +170,99 @@ bool s_pw_locked = false;
 uint32_t s_hsr_busy_count = 0u;
 uint32_t s_skipped_bench_pulses = 0u;
 
+// ---- prime ----
+volatile uint8_t s_prime_active = 0u;   // cilindros com o pad em GPIO e o injetor aberto
+uint8_t s_prime_last_mask = 0u;
+uint32_t s_prime_deadline = 0u;         // engine_ticks da retaguarda
+uint32_t s_prime_fired = 0u;
+uint32_t s_prime_refused = 0u;
+uint32_t s_prime_backstop = 0u;
+uint8_t s_prime_prev_gap = 0u;          // tooth_counter_gap da ultima mudanca (0 = SEEK)
+
 inline int32_t tooth0_now_x10() noexcept {
     return port::tooth0_x10(ems::engine::cfg::g_eng_cfg.trigger_tooth0_engine_deg, ems::engine::trigger_fine_x10);
+}
+
+// ---- acesso ao SIU e ao eMIOS ----
+inline void pcr_write(uint16_t n, uint16_t v) noexcept {
+#if defined(E83_HOST_TEST)
+    e83_test_pcr_write(n, v);
+#else
+    *reinterpret_cast<volatile uint16_t*>(port::kSiuBase + port::siu_pcr_offset(n)) = v;
+#endif
+}
+inline void gpdo_write(uint16_t n, uint8_t v) noexcept {
+#if defined(E83_HOST_TEST)
+    e83_test_gpdo_write(n, v);
+#else
+    *reinterpret_cast<volatile uint8_t*>(port::kSiuBase + port::siu_gpdo_offset(n)) = v;
+#endif
+}
+inline void emios_write(uint32_t off, uint32_t v) noexcept {
+#if defined(E83_HOST_TEST)
+    e83_test_emios_write(off, v);
+#else
+    *reinterpret_cast<volatile uint32_t*>(port::kEmiosBase + off) = v;
+#endif
+}
+
+// Snapshot do estado ja lido por refresh() (sem trava; quem chama esta com MSR[EE] = 0).
+ems::drv::CkpSnapshot make_snapshot() noexcept {
+    ems::drv::CkpSnapshot s{};
+    const uint8_t pos = g_crank.eng_pos_state;
+    s.state = static_cast<ems::drv::SyncState>(port::sync_state_from_eng_pos(pos, s_stall_latched));
+    if (pos != kEngPosSeek) {
+        // Periodo normalizado: no dente da falha o eTPU ja divide pelo numero de dentes do vao.
+        s.tooth_period_ns = port::tcr1_to_ns(g_crank.last_tooth_period_norm);
+        s.rpm_x10 = port::rpm_x10_from_tooth_tcr1(g_crank.last_tooth_period_norm);
+        s.tooth_index = port::tooth_index_from_counter(g_crank.tooth_counter_gap);
+    }
+    if (pos == kEngPosFull) {
+        const int32_t tcr2 = static_cast<int32_t>(eTPU->TB2R_A.R & 0xFFFFFFu);
+        s.phase_A = port::phase_a_from_tcr2(tcr2, port::x10_to_tcr2(s_sync_x10));
+        s.cmp_confirms = 2u;  // FULL_SYNC do eTPU so vem com o came decodificado
+    }
+    return s;
+}
+
+// Hook de dente do OpenEMS (quick_crank conta os dentes da partida e pede o prime). Um prime_on_tooth por dente
+// novo desde a ultima leitura: fora de SEEK pela diferenca do tooth_counter_gap (exato), em SEEK uma chamada
+// por mudanca vista, com periodo 0 (o OpenEMS so marca atividade e nao conta: o prime fica para depois da
+// falha, como na MS42).
+void prime_teeth() noexcept {
+    uint32_t teeth = 1u;
+    const uint8_t gap = g_crank.eng_pos_state != kEngPosSeek ? g_crank.tooth_counter_gap : 0u;
+    if (gap != 0u && s_prime_prev_gap != 0u) {
+        teeth = (static_cast<uint32_t>(gap) + TEETH_TILL_GAP - s_prime_prev_gap) % TEETH_TILL_GAP;
+    }
+    s_prime_prev_gap = gap;
+    const ems::drv::CkpSnapshot snap = make_snapshot();
+    for (uint32_t i = 0u; i < teeth; ++i) { ems::drv::prime_on_tooth(snap); }
+}
+
+// Fecha os injetores do prime: GPDO = 0 antes de devolver o pad ao eTPU (o GPDO nao vale com o pad no eTPU;
+// na ordem inversa o pad pegaria o estado do FUEL com o injetor ainda aberto). Para o eMIOS. Qualquer contexto.
+void prime_end() noexcept {
+    const uint32_t msr = e83_irq_save();
+    const uint8_t m = s_prime_active;
+    for (uint8_t c = 0u; c < 4u; ++c) {
+        if (((m >> c) & 1u) == 0u) { continue; }
+        gpdo_write(kInjPad[c].pcr, 0u);
+        pcr_write(kInjPad[c].pcr, pcr_etpu(c));
+    }
+    if (m != 0u) {
+        emios_write(port::emios_uc_offset(kEmiosPrimeCh, port::kEmiosCcr), 0u);
+        emios_write(port::emios_uc_offset(kEmiosPrimeCh, port::kEmiosCsr), port::kEmiosCsrClear);
+    }
+    s_prime_active = 0u;
+    e83_irq_restore(msr);
+}
+
+// IRQ do eMIOS: fim do pulso do prime. Para o canal e limpa o FLAG mesmo sem prime ativo (sem IRQ em laco).
+void emios_prime_isr() {
+    emios_write(port::emios_uc_offset(kEmiosPrimeCh, port::kEmiosCcr), 0u);
+    emios_write(port::emios_uc_offset(kEmiosPrimeCh, port::kEmiosCsr), port::kEmiosCsrClear);
+    prime_end();
 }
 
 // Le CRANK e CAM (acumulando erros) e atualiza os contadores de atividade. Chamar com MSR[EE] = 0.
@@ -131,14 +275,16 @@ void refresh() noexcept {
     // Atividade: cada mudanca vista conta como (pelo menos) uma borda. Cota inferior das bordas reais: o
     // etb_autocal so precisa de ">= 3" para recusar a varredura com o motor girando.
     if (g_crank.state != s_prev_state || g_crank.last_tooth_period != s_prev_period ||
-        g_crank.tooth_counter_cycle != s_prev_counter) {
+        g_crank.tooth_counter_cycle != s_prev_counter || g_crank.tooth_counter_gap != s_prev_gap_counter) {
         if (s_prev_state != 0xFFu) {
             ems::drv::g_diag_isr_count = ems::drv::g_diag_isr_count + 1u;
             ems::drv::g_diag_last_ckp_edge_tick = now;
+            prime_teeth();
         }
         s_prev_state = g_crank.state;
         s_prev_period = g_crank.last_tooth_period;
         s_prev_counter = g_crank.tooth_counter_cycle;
+        s_prev_gap_counter = g_crank.tooth_counter_gap;
     }
     // Came em FULL_SYNC. O CRANK zera o log no inicio de cada ciclo (link_cam) e o eTPU copia log_idx para
     // log_count. Novo ciclo desde a ultima leitura = tooth_counter_cycle voltou ou log_idx recuou. Com uma
@@ -242,7 +388,8 @@ void apply_outputs(bool force_off) noexcept {
         struct fuel_config_t fc = fuel_config;
         fc.angle_normal_end = port::fuel_end_tcr2(si::g_eoi_lead_deg, shift);
         fc.injection_time = port::sched_to_tcr1(pw);
-        const bool fuel_on = on && ((s_inj_inhibit >> c) & 1u) == 0u;
+        // Cilindro no prime: o pad esta em GPIO; o FUEL so volta quando o pad volta (commit seguinte ao fim).
+        const bool fuel_on = on && ((s_inj_inhibit >> c) & 1u) == 0u && ((s_prime_active >> c) & 1u) == 0u;
         fc.generation_disable = fuel_on ? FS_ETPU_FUEL_GENERATION_ALLOWED : FS_ETPU_FUEL_GENERATION_DISABLED;
         Applied& fa = s_fuel_applied[c];
         if (!fa.valid || fa.allowed != fuel_on || fa.angle != fc.angle_normal_end) {
@@ -329,20 +476,7 @@ volatile uint8_t g_scope_cmp_idx;
 CkpSnapshot ckp_snapshot() noexcept {
     const uint32_t msr = e83_irq_save();
     refresh();
-    CkpSnapshot s{};
-    const uint8_t pos = g_crank.eng_pos_state;
-    s.state = static_cast<SyncState>(port::sync_state_from_eng_pos(pos, s_stall_latched));
-    if (pos != kEngPosSeek) {
-        // Periodo normalizado: no dente da falha o eTPU ja divide pelo numero de dentes do vao.
-        s.tooth_period_ns = port::tcr1_to_ns(g_crank.last_tooth_period_norm);
-        s.rpm_x10 = port::rpm_x10_from_tooth_tcr1(g_crank.last_tooth_period_norm);
-        s.tooth_index = port::tooth_index_from_counter(g_crank.tooth_counter_gap);
-    }
-    if (pos == kEngPosFull) {
-        const int32_t tcr2 = static_cast<int32_t>(eTPU->TB2R_A.R & 0xFFFFFFu);
-        s.phase_A = port::phase_a_from_tcr2(tcr2, port::x10_to_tcr2(s_sync_x10));
-        s.cmp_confirms = 2u;  // FULL_SYNC do eTPU so vem com o came decodificado
-    }
+    const CkpSnapshot s = make_snapshot();
     e83_irq_restore(msr);
     return s;
 }
@@ -421,7 +555,8 @@ extern "C" {
 
 // Sobe o eTPU e liga o IRQ do CRANK. CAM e KNOCK tem CIE ligado no etpu_init.c, mas a fonte no INTC fica com
 // prioridade 0 (nao interrompe): o adaptador le o CAM por estado, e o KNOCK ainda nao tem consumidor.
-// [BANCADA] os pads (SIU_PCR) de CRANK/CAM/FUEL/SPARK ainda nao sao configurados: depende da matriz de pinos.
+// [BANCADA] os pads (SIU_PCR) de CRANK/CAM/FUEL/SPARK ainda nao sao configurados: depende da matriz de pinos. A
+// excecao sao os pads dos injetores (e o eMIOS do prime), e so com E83_INJ_PADS_VERIFIED.
 void ECU_Hardware_Init(void) {
     s_etpu_init_err = e83_etpu_init();
     if (s_etpu_init_err != 0) { return; }
@@ -429,14 +564,38 @@ void ECU_Hardware_Init(void) {
         s_etpu_init_err = -2;
         return;
     }
+    if (kInjPadsVerified) {
+        // Pads dos injetores no eTPU (GPDO = 0 antes, para o prime achar o nivel desligado) e eMIOS a 1 us por
+        // tick. O GPRE e global: os drivers futuros do eMIOS tem de manter 1 us (ou o prime muda de escala).
+        for (uint8_t c = 0u; c < 4u; ++c) {
+            gpdo_write(kInjPad[c].pcr, 0u);
+            pcr_write(kInjPad[c].pcr, pcr_etpu(c));
+        }
+        emios_write(0u, port::kEmiosMcrGpren | port::emios_mcr_gpre(port::kEmiosDiv1us));
+        if (e83_intc_install(kEmiosPrimeIntcSource, emios_prime_isr, kEmiosIrqPriority) != E83_INTC_OK) {
+            s_etpu_init_err = -3;
+            return;
+        }
+    }
     e83_etpu_start();
 }
 
 // [BANCADA] no STM32 forca os pinos em LOW; aqui os pads ainda nao estao configurados (ver ECU_Hardware_Init).
 void ecu_sched_outputs_safe_early(void) {}
-void ecu_sched_on_stall(void) { apply_outputs(true); }
-// O eTPU limita o dwell (dwell_time_max) e termina a injecao sozinho: nao ha retaguarda por software.
-void ecu_sched_watchdog_poll(void) {}
+void ecu_sched_on_stall(void) {
+    prime_end();
+    apply_outputs(true);
+}
+// O eTPU limita o dwell (dwell_time_max) e termina a injecao sozinho. So o prime segura um injetor por software:
+// se o IRQ do eMIOS nao vier, fecha aqui 1 ms depois do previsto. O port do main chama isto do tick de 1 ms
+// (e83_tick_hook), como o STM32 do SysTick.
+void ecu_sched_watchdog_poll(void) {
+    if (s_prime_active == 0u) { return; }
+    if (static_cast<int32_t>(ems::hal::engine_ticks() - s_prime_deadline) >= 0) {
+        prime_end();
+        ++s_prime_backstop;
+    }
+}
 
 void ecu_sched_commit_calibration_pair_x10(int32_t advance_x10, uint32_t dwell_ticks, uint32_t inj_pw_ticks,
                                            uint32_t eoi_lead_deg, uint32_t alt_pw_ticks,
@@ -494,11 +653,77 @@ void ecu_sched_bench_pw_lock_clear(void) {
 }
 uint8_t ecu_sched_bench_pw_override_state(void) { return s_pw_locked ? 1u : 0u; }
 
-// Bancada: sem caminho de pulso unico no eTPU ainda. No-op contado (vem de comando da UI: nao reinicia).
-void ecu_sched_fire_prime_pulse(uint32_t) { ++s_skipped_bench_pulses; }
+// Prime no estilo da MS42. O OpenEMS ja decidiu a largura (curva de partida + tempo morto, teto de calibracao) e
+// os bloqueios (flood clear, protecoes, limitador, teste de saidas); aqui so o quando e o onde:
+//   - so com meio sincronismo (FIRST_HALF_SYNC ou PRE_FULL_SYNC). Em FULL_SYNC o FUEL ja injeta e trocar o pad
+//     cortaria um pulso agendado; em SEEK nao ha posicao;
+//   - grupo pelo nivel do came (prime_mask), menos a mascara de corte; a largura e por injetor e nao muda com o
+//     numero de cilindros;
+//   - pads em GPIO: PCR primeiro (o pad passa a mostrar o GPDO, que esta em 0) e depois GPDO = 1. So com
+//     injetor ativo em nivel alto (o mesmo FS_ETPU_FUEL_FM0_ACTIVE_HIGH do etpu_init.c): ativo em baixo poria o
+//     injetor aberto na troca do pad;
+//   - eMIOS em modo MC conta a largura em us e o IRQ fecha; watchdog_poll e a retaguarda.
+void ecu_sched_fire_prime_pulse(uint32_t pw_us) {
+    if (pw_us == 0u) { return; }
+    if (!kInjPadsVerified) {
+        ++s_skipped_bench_pulses;
+        return;
+    }
+    if (pw_us > kPrimeMaxUs) { pw_us = kPrimeMaxUs; }
+    const uint32_t msr = e83_irq_save();
+    refresh();
+    const uint8_t pos = g_crank.eng_pos_state;
+    bool polarity_ok = true;
+    for (uint8_t c = 0u; c < 4u; ++c) {
+        if (kFuel[c]->polarity != FS_ETPU_FUEL_FM0_ACTIVE_HIGH) { polarity_ok = false; }
+    }
+    uint8_t mask = 0u;
+    if ((pos == kEngPosHalf || pos == kEngPosPre) && s_prime_active == 0u && polarity_ok) {
+        const bool cam_high = eTPU->CHAN[ETPU_CH_CAM].SCR.B.IPS != 0u;
+        mask = port::prime_mask(kPrimeCamLevel, cam_high, tooth0_now_x10(),
+                                port::tooth_index_from_counter(g_crank.tooth_counter_gap));
+        mask = static_cast<uint8_t>(mask & ~s_inj_inhibit & 0x0Fu);
+    }
+    if (mask == 0u) {
+        ++s_prime_refused;
+        e83_irq_restore(msr);
+        return;
+    }
+    s_prime_active = mask;
+    s_prime_last_mask = mask;
+    for (uint8_t c = 0u; c < 4u; ++c) {
+        if (((mask >> c) & 1u) == 0u) { continue; }
+        pcr_write(kInjPad[c].pcr, kPcrGpioOut);
+        gpdo_write(kInjPad[c].pcr, 1u);
+    }
+    // MC: o contador zera na troca de modo; o A e escrito em modo GPIO (vai para A1 e A2 juntos).
+    emios_write(port::emios_uc_offset(kEmiosPrimeCh, port::kEmiosCcr), 0u);
+    emios_write(port::emios_uc_offset(kEmiosPrimeCh, port::kEmiosCadr), pw_us);
+    emios_write(port::emios_uc_offset(kEmiosPrimeCh, port::kEmiosCsr), port::kEmiosCsrClear);
+    emios_write(port::emios_uc_offset(kEmiosPrimeCh, port::kEmiosCcr),
+                port::kEmiosCcrUcpren | port::kEmiosCcrFen | port::kEmiosCcrBslInternal |
+                    port::kEmiosModeMcUpInternal);
+    s_prime_deadline = ems::hal::engine_ticks() + pw_us * 125u / 2u + kPrimeBackstopMarginSched;
+    ++s_prime_fired;
+    e83_irq_restore(msr);
+}
+// Bancada: teste de saidas sem caminho no eTPU ainda. No-op contado (vem de comando da UI: nao reinicia).
 void ecu_sched_test_pulse_inj(uint8_t, uint32_t) { ++s_skipped_bench_pulses; }
 void ecu_sched_test_pulse_ign(uint8_t, uint32_t) { ++s_skipped_bench_pulses; }
-void ecu_sched_test_all_outputs_safe(void) { apply_outputs(true); }
+void ecu_sched_test_all_outputs_safe(void) {
+    prime_end();
+    apply_outputs(true);
+}
+
+void e83_prime_diag(E83PrimeDiag* out) {
+    if (out == nullptr) { return; }
+    out->fired = s_prime_fired;
+    out->refused = s_prime_refused;
+    out->backstop = s_prime_backstop;
+    out->skipped = s_skipped_bench_pulses;
+    out->last_mask = s_prime_last_mask;
+    out->active_mask = s_prime_active;
+}
 
 // Diagnosticos do backend de software: zero (o OpenEMS os le em operacao normal; nao podem reiniciar).
 void ecu_sched_gap_diag(uint32_t out[4]) {

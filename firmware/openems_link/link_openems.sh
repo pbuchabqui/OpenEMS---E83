@@ -76,8 +76,10 @@ PINC="-I$PORT -I$E -I../etpu1 -I$MPC -DE83_XTAL_HZ=$XTAL"
 if command -v "$HOSTCXX" > /dev/null; then
     "$HOSTCXX" -std=c++17 -Wall -Wextra -Werror $PINC "$PORT/test_etpu_port_math.cpp" -o "$OUT/t_port_host" \
         && "$OUT/t_port_host" || bad "teste de host da camada pura do adaptador (x86)"
-    # Cola contra falsos da API eTPU, do INTC e do TB (hostfake/ vem antes no include e esconde os reais).
-    "$HOSTCXX" -std=c++17 -Wall -Wextra -Werror -I$PORT/hostfake $PINC -I$OE/src "$PORT/test_etpu_port_glue.cpp" \
+    # Cola contra falsos da API eTPU, do INTC e do TB (hostfake/ vem antes no include e esconde os reais), com o
+    # prime ligado (E83_INJ_PADS_VERIFIED=1) e as escritas no SIU/eMIOS desviadas para o teste (E83_HOST_TEST).
+    "$HOSTCXX" -std=c++17 -Wall -Wextra -Werror -DE83_HOST_TEST -DE83_INJ_PADS_VERIFIED=1 -I$PORT/hostfake $PINC \
+        -I$OE/src "$PORT/test_etpu_port_glue.cpp" \
         "$PORT/etpu_port.cpp" -o "$OUT/t_glue_host" && "$OUT/t_glue_host" || bad "teste de host da cola do adaptador"
 else
     bad "$HOSTCXX ausente: camada pura do adaptador sem teste"

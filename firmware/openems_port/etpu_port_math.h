@@ -207,4 +207,77 @@ constexpr CamResult decode_cam_log(const uint32_t* log, uint32_t count, bool fal
     return {CamDecode::kSync, wrap(next, kCycleTicks)};
 }
 
+// ---- prime (primeira injecao no estilo da MS42) ----------------------------------------------------------------
+// Funktionsrahmen da MS42 (cap. 2, 2.2.1.1.1): a primeira injecao sai no evento de sincronismo do virabrequim,
+// em grupo, e o nivel do came naquele instante escolhe o grupo. Aqui: depois da falha (CRANK fora de SEEK), o
+// angulo de motor e conhecido a menos de 360 graus; o nivel do came resolve a volta se o came for de nivel
+// (meia lua). Sem essa garantia ([BANCADA]), os 4 injetores.
+// PMS de compressao por cilindro do adaptador (cilindro c = FUEL_{c+1} do etpu_init.c), em graus.
+inline constexpr int32_t kCylTdcDeg[4] = {TDC1_DEG, TDC2_DEG, TDC3_DEG, TDC4_DEG};
+enum class PrimeCamLevel : uint8_t {
+    kUnknown = 0,       // nivel do came nao diz a volta (came estreito, ou ainda nao medido): os 4
+    kHighIsPhaseA = 1,  // nivel alto na falha = volta PHASE_A (dente 0 em tooth0)
+    kHighIsPhaseB = 2,  // nivel alto na falha = volta PHASE_B (dente 0 em tooth0 + 360)
+};
+// Angulo de motor (0,1 grau, [0, 7200)) do dente de indice tooth_idx (0..57 a partir da falha) na volta dada.
+constexpr int32_t crank_angle_x10(int32_t tooth0x10, uint16_t tooth_idx, bool phase_a) noexcept {
+    return wrap(tooth0x10 + static_cast<int32_t>(tooth_idx) * 60 + (phase_a ? 0 : 3600), 7200);
+}
+// Cilindros cuja admissao (PMS de compressao - 360) comeca em (angulo, angulo + 360]: sempre dois, porque as
+// admissoes estao a 180 graus uma da outra. Sao os que aspiram primeiro o combustivel posto agora na valvula
+// fechada; o que ja esta em admissao fica de fora e recebe a primeira injecao sequencial.
+constexpr uint8_t prime_group_mask(int32_t angle_x10) noexcept {
+    uint8_t m = 0u;
+    for (uint8_t c = 0u; c < 4u; ++c) {
+        const int32_t intake = wrap(kCylTdcDeg[c] * 10 - 3600, 7200);
+        const int32_t ahead = wrap(intake - angle_x10, 7200);
+        if (ahead > 0 && ahead <= 3600) { m = static_cast<uint8_t>(m | (1u << c)); }
+    }
+    return m;
+}
+constexpr uint8_t prime_mask(PrimeCamLevel cfg, bool cam_high, int32_t tooth0x10, uint16_t tooth_idx) noexcept {
+    if (cfg == PrimeCamLevel::kUnknown) { return 0x0Fu; }
+    const bool phase_a = cam_high == (cfg == PrimeCamLevel::kHighIsPhaseA);
+    return prime_group_mask(crank_angle_x10(tooth0x10, tooth_idx, phase_a));
+}
+
+// ---- pads do SIU e eMIOS (MPC5565 RM, cap. 6 e 16) -------------------------------------------------------------
+// Saida do canal ch do eTPU A no pad SIU_PCR[pcr] com PA = pa (tabelas 6-69 a 6-86; so os pads do eTPU A).
+constexpr bool pad_routes_etpua(uint16_t pcr, uint8_t pa, uint8_t ch) noexcept {
+    if (pcr >= 114u && pcr <= 117u) {
+        if (pa == 1u || pa == 3u) { return ch == pcr - 114u; }
+        return pa == 2u && ch == pcr - 114u + 12u;
+    }
+    if (pcr >= 118u && pcr <= 125u) {
+        if (pa == 1u) { return ch == pcr - 114u; }
+        return pa == 2u && ch == pcr - 114u + 12u;
+    }
+    if (pcr >= 126u && pcr <= 145u) { return pa == 1u && ch == pcr - 114u; }
+    if (pcr >= 179u && pcr <= 188u) { return pa == 2u && ch == pcr - 179u; }
+    return false;
+}
+inline constexpr uint32_t kSiuBase = 0xC3F90000u;
+inline constexpr uint32_t kEmiosBase = 0xC3FA0000u;
+// SIU_PCRn (16 bits): PA nos bits 3..5 (0 = MSB), OBE bit 6, IBE bit 7.
+inline constexpr uint16_t kPcrObe = 0x0200u;
+inline constexpr uint16_t kPcrIbe = 0x0100u;
+constexpr uint16_t pcr_pa(uint8_t pa) noexcept { return static_cast<uint16_t>((pa & 7u) << 10); }
+constexpr uint32_t siu_pcr_offset(uint16_t n) noexcept { return 0x40u + 2u * n; }   // PCR114 = 0x124
+constexpr uint32_t siu_gpdo_offset(uint16_t n) noexcept { return 0x600u + n; }
+// eMIOS: MCR, canal n em 0x20 + 0x20 n; dentro do canal CADR 0x0, CCR 0xC, CSR 0x10.
+constexpr uint32_t emios_uc_offset(uint8_t n, uint32_t reg) noexcept { return 0x20u + 0x20u * n + reg; }
+inline constexpr uint32_t kEmiosCadr = 0x0u;
+inline constexpr uint32_t kEmiosCcr = 0xCu;
+inline constexpr uint32_t kEmiosCsr = 0x10u;
+inline constexpr uint32_t kEmiosMcrGpren = 1u << 26;                                     // bit 5
+constexpr uint32_t emios_mcr_gpre(uint32_t div) noexcept { return ((div - 1u) & 0xFFu) << 8; }  // bits 16..23
+inline constexpr uint32_t kEmiosCcrUcpren = 1u << 25;   // bit 6, UCPRE = 00 (/1)
+inline constexpr uint32_t kEmiosCcrFen = 1u << 17;      // bit 14
+inline constexpr uint32_t kEmiosCcrBslInternal = 3u << 9;  // bits 21..22 = 11
+inline constexpr uint32_t kEmiosModeMcUpInternal = 0x10u;  // 0b0010000 (tabela 16-23)
+inline constexpr uint32_t kEmiosCsrClear = 0x80008001u;    // OVR, OVFL, FLAG (w1c)
+// Divisor do prescaler global para 1 us por tick do eMIOS (contador de 24 bits: 16 s, folga para 30 ms).
+inline constexpr uint32_t kEmiosDiv1us = kTbHz / 1000000u;
+static_assert(kEmiosDiv1us >= 1u && kEmiosDiv1us <= 256u, "GPRE tem 8 bits");
+
 }  // namespace e83::port

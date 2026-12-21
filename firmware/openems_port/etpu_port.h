@@ -1,0 +1,20 @@
+#pragma once
+/*
+ * Extras do adaptador eTPU da E83 fora do contrato do OpenEMS (diagnostico de bancada).
+ */
+#include <cstdint>
+
+extern "C" {
+
+// Prime no estilo MS42 (etpu_port.cpp, ecu_sched_fire_prime_pulse).
+struct E83PrimeDiag {
+    uint32_t fired;      // pulsos disparados
+    uint32_t refused;    // pedido recusado: sem meio sincronismo, FULL_SYNC, prime ativo, polaridade, mascara vazia
+    uint32_t backstop;   // pulso terminado pela retaguarda (ecu_sched_watchdog_poll) e nao pelo eMIOS
+    uint32_t skipped;    // pedidos de bancada ignorados (pads nao confirmados, teste de saidas)
+    uint8_t last_mask;   // cilindros do ultimo prime (bit c = cilindro c do OpenEMS)
+    uint8_t active_mask; // cilindros com o injetor aberto agora
+};
+void e83_prime_diag(E83PrimeDiag* out);
+
+}  // extern "C"
