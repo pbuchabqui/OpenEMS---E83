@@ -16,5 +16,8 @@ struct E83PrimeDiag {
     uint8_t active_mask; // cilindros com o injetor aberto agora
 };
 void e83_prime_diag(E83PrimeDiag* out);
+// Significado do nivel do came na falha (e83::port::PrimeCamLevel: 0 = desconhecido -> os 4; 1 = alto e PHASE_A;
+// 2 = alto e PHASE_B). Padrao kPrimeCamLevel do etpu_port.cpp; so mudar com o came medido (came de nivel).
+void e83_prime_set_cam_level(uint8_t level);
 
 }  // extern "C"

@@ -178,6 +178,8 @@ uint32_t s_prime_fired = 0u;
 uint32_t s_prime_refused = 0u;
 uint32_t s_prime_backstop = 0u;
 uint8_t s_prime_prev_gap = 0u;          // tooth_counter_gap da ultima mudanca (0 = SEEK)
+port::PrimeCamLevel s_prime_cam_level = kPrimeCamLevel;
+bool s_cam_high_at_gap = false;         // IPS do CAM no ultimo IRQ de falha (FIRST_HALF_SYNC / PRE_FULL_SYNC)
 
 inline int32_t tooth0_now_x10() noexcept {
     return port::tooth0_x10(ems::engine::cfg::g_eng_cfg.trigger_tooth0_engine_deg, ems::engine::trigger_fine_x10);
@@ -331,6 +333,12 @@ void crank_isr() {
     bool decode = false;
     fs_etpu_clear_chan_interrupt_flag(ETPU_CH_CRANK);
     refresh();
+    // Nivel do came na falha, como a MS42 (o prime sai dentes depois, e uma borda de meia lua no meio
+    // inverteria o nivel). Os IRQs de FIRST_HALF_SYNC e de PRE_FULL_SYNC (a cada volta ate o set_sync) sao no
+    // dente da falha.
+    if (g_crank.eng_pos_state == kEngPosHalf || g_crank.eng_pos_state == kEngPosPre) {
+        s_cam_high_at_gap = eTPU->CHAN[ETPU_CH_CAM].SCR.B.IPS != 0u;
+    }
     switch (g_crank.eng_pos_state) {
     case kEngPosPre: {
         decode = true;
@@ -571,6 +579,8 @@ void ECU_Hardware_Init(void) {
             gpdo_write(kInjPad[c].pcr, 0u);
             pcr_write(kInjPad[c].pcr, pcr_etpu(c));
         }
+        // O contador so anda com GTBE: o do eTPU, que e83_etpu_start liga, tambem liga o eMIOS (RM 17, ETPU_MCR
+        // [GTBE], nota 1). Sem o GTBE proprio aqui, para nao dar partida nas bases do eTPU antes da hora.
         emios_write(0u, port::kEmiosMcrGpren | port::emios_mcr_gpre(port::kEmiosDiv1us));
         if (e83_intc_install(kEmiosPrimeIntcSource, emios_prime_isr, kEmiosIrqPriority) != E83_INTC_OK) {
             s_etpu_init_err = -3;
@@ -657,8 +667,8 @@ uint8_t ecu_sched_bench_pw_override_state(void) { return s_pw_locked ? 1u : 0u; 
 // os bloqueios (flood clear, protecoes, limitador, teste de saidas); aqui so o quando e o onde:
 //   - so com meio sincronismo (FIRST_HALF_SYNC ou PRE_FULL_SYNC). Em FULL_SYNC o FUEL ja injeta e trocar o pad
 //     cortaria um pulso agendado; em SEEK nao ha posicao;
-//   - grupo pelo nivel do came (prime_mask), menos a mascara de corte; a largura e por injetor e nao muda com o
-//     numero de cilindros;
+//   - grupo pelo nivel do came travado no IRQ da falha (prime_mask), menos a mascara de corte; a largura e por
+//     injetor e nao muda com o numero de cilindros;
 //   - pads em GPIO: PCR primeiro (o pad passa a mostrar o GPDO, que esta em 0) e depois GPDO = 1. So com
 //     injetor ativo em nivel alto (o mesmo FS_ETPU_FUEL_FM0_ACTIVE_HIGH do etpu_init.c): ativo em baixo poria o
 //     injetor aberto na troca do pad;
@@ -679,8 +689,7 @@ void ecu_sched_fire_prime_pulse(uint32_t pw_us) {
     }
     uint8_t mask = 0u;
     if ((pos == kEngPosHalf || pos == kEngPosPre) && s_prime_active == 0u && polarity_ok) {
-        const bool cam_high = eTPU->CHAN[ETPU_CH_CAM].SCR.B.IPS != 0u;
-        mask = port::prime_mask(kPrimeCamLevel, cam_high, tooth0_now_x10(),
+        mask = port::prime_mask(s_prime_cam_level, s_cam_high_at_gap, tooth0_now_x10(),
                                 port::tooth_index_from_counter(g_crank.tooth_counter_gap));
         mask = static_cast<uint8_t>(mask & ~s_inj_inhibit & 0x0Fu);
     }
@@ -713,6 +722,10 @@ void ecu_sched_test_pulse_ign(uint8_t, uint32_t) { ++s_skipped_bench_pulses; }
 void ecu_sched_test_all_outputs_safe(void) {
     prime_end();
     apply_outputs(true);
+}
+
+void e83_prime_set_cam_level(uint8_t level) {
+    s_prime_cam_level = level <= 2u ? static_cast<port::PrimeCamLevel>(level) : port::PrimeCamLevel::kUnknown;
 }
 
 void e83_prime_diag(E83PrimeDiag* out) {

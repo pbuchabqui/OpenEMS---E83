@@ -313,6 +313,23 @@ int main() {
     ecu_sched_fire_prime_pulse(4000u);
     EXPECT_EQ(prime_diag().refused, refused0 + 1u);
     ecu_sched_set_inj_inhibit_mask(0u);
+    // Grupo pelo nivel do came travado no IRQ da falha, nao no disparo. Came alto = PHASE_A; no IRQ (dente da
+    // falha) alto, no disparo ja baixo. Dente 1 da PHASE_A = 642 graus: admissoes do 3 e do 1 a seguir.
+    e83_prime_set_cam_level(1u);
+    g_etpu_regs.CHAN[ETPU_CH_CAM].SCR.B.IPS = 1u;
+    fake::isr();                                    // IRQ em FIRST_HALF_SYNC
+    g_etpu_regs.CHAN[ETPU_CH_CAM].SCR.B.IPS = 0u;
+    fake::ev.clear();
+    ecu_sched_fire_prime_pulse(4000u);
+    EXPECT_EQ(ev_is(ev_prime_on(0x0Au, 4000u)), true);
+    emios_isr();
+    // O IRQ seguinte com o came baixo: PHASE_B (282 graus), cilindros 0 e 2.
+    fake::isr();
+    fake::ev.clear();
+    ecu_sched_fire_prime_pulse(4000u);
+    EXPECT_EQ(ev_is(ev_prime_on(0x05u, 4000u)), true);
+    emios_isr();
+    e83_prime_set_cam_level(0u);
     // Sem pedido (pw 0) nada acontece; teste de saidas fecha um prime ativo.
     fake::ev.clear();
     ecu_sched_fire_prime_pulse(0u);
@@ -322,6 +339,7 @@ int main() {
     EXPECT_EQ(prime_diag().active_mask, 0u);
 
     // PRE_FULL_SYNC com duas subidas no log: ruido, sem set_sync.
+    fake::clear_flag_calls = 0;
     fake::crank.eng_pos = FS_ETPU_ENG_POS_PRE_FULL_SYNC;
     fake::cam_log[0] = port::kCamLogRising | 1000u;
     fake::cam_log[1] = port::kCamLogRising | 4000u;
