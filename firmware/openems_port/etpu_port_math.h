@@ -125,9 +125,10 @@ constexpr uint16_t cam_edge_x10(int32_t edge_tcr2, int32_t tooth0_tcr2) noexcept
 // the end_angle"). Um teto fixo abaixo do dwell pedido adianta a faisca em todo ciclo: com 5 ms e os 6,3 ms do
 // OpenEMS a 9 V e 500 rpm, ~1,3 ms (~4 graus). O teto acompanha o pedido, como o watchdog de dwell do OpenEMS
 // (ecu_sched.cpp, TD x 1,4), com folga minima de 2 ms para desaceleracao dentro do dwell (o dwell e agendado
-// por angulo com a velocidade do dente), e limite absoluto de 1,4 x kMaxDwellTimeMs (8 ms) do OpenEMS: bobina
-// presa (motor parando no meio do dwell) nunca carrega mais que 11,2 ms.
-inline constexpr uint32_t kDwellMaxCeilUs = 11200u;   // 1,4 x 8 ms
+// por angulo com a velocidade do dente), e limite absoluto de 9 ms (decisao do projeto): bobina presa (motor
+// parando no meio do dwell) nunca carrega mais que 9 ms. O teto do pedido no OpenEMS (kMaxDwellTimeMs = 8 ms)
+// fica abaixo, entao o limite nunca corta um pedido valido; perto dos 8 ms a folga cai para 1 ms.
+inline constexpr uint32_t kDwellMaxCeilUs = 9000u;
 inline constexpr uint32_t kDwellMaxSlackUs = 2000u;
 constexpr uint32_t dwell_max_tcr1(uint32_t dwell_tcr1) noexcept {
     const uint64_t prop = static_cast<uint64_t>(dwell_tcr1) * 7u / 5u;

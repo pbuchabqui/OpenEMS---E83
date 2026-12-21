@@ -37,14 +37,15 @@ int main() {
     EXPECT_EQ(rpm_x10_from_cycle_sched(0u), 0u);
     EXPECT_EQ(rpm_x10_from_cycle_sched(1u), 0xFFFFFFFFu);         // 7,5e10 nao cabe: satura
 
-    // Teto do dwell (tempo-limite do SPARK): 1,4 x o pedido, folga minima de 2 ms, limite de 11,2 ms.
+    // Teto do dwell (tempo-limite do SPARK): 1,4 x o pedido, folga minima de 2 ms, limite de 9 ms.
     EXPECT_EQ(dwell_max_tcr1(0u), 80000u);                        // sem pedido: so a folga
     EXPECT_EQ(dwell_max_tcr1(us_to_tcr1(1000u)), 120000u);        // 1 ms -> 3 ms (folga)
     EXPECT_EQ(dwell_max_tcr1(us_to_tcr1(5000u)), 280000u);        // 5 ms -> 7 ms (empate)
     EXPECT_EQ(dwell_max_tcr1(us_to_tcr1(6300u)), 352800u);        // 6,3 ms -> 8,82 ms (proporcional)
-    EXPECT_EQ(dwell_max_tcr1(us_to_tcr1(8000u)), 448000u);        // teto do OpenEMS -> 11,2 ms
-    EXPECT_EQ(dwell_max_tcr1(us_to_tcr1(10000u)), 448000u);       // acima: limite absoluto
-    EXPECT_EQ(dwell_max_tcr1(kTcr1Max), 448000u);                 // sem estouro
+    EXPECT_EQ(dwell_max_tcr1(us_to_tcr1(6500u)), 360000u);        // 9,1 ms -> limite de 9 ms
+    EXPECT_EQ(dwell_max_tcr1(us_to_tcr1(8000u)), 360000u);        // teto do OpenEMS -> 9 ms
+    EXPECT_EQ(dwell_max_tcr1(us_to_tcr1(10000u)), 360000u);       // acima: limite absoluto
+    EXPECT_EQ(dwell_max_tcr1(kTcr1Max), 360000u);                 // sem estouro
 
     // Angulo.
     EXPECT_EQ(x10_to_tcr2(3600), 6000);                          // 360 graus

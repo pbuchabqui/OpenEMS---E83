@@ -47,8 +47,8 @@
 #include "etpu_port.h"
 #include "etpu_port_math.h"
 
-static_assert(e83::port::kDwellMaxCeilUs == ems::engine::kMaxDwellTimeMs * 1400u,
-              "teto do dwell no eTPU = 1,4 x o teto do OpenEMS (etpu_port_math.h, dwell_max_tcr1)");
+static_assert(e83::port::kDwellMaxCeilUs > ems::engine::kMaxDwellTimeMs * 1000u,
+              "o limite do dwell no eTPU (9 ms) tem de ficar acima do maior dwell que o OpenEMS pede");
 
 extern "C" {
 #include "etpu_e83.h"
