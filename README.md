@@ -1,0 +1,109 @@
+# OpenEMS — E83
+
+Firmware bare-metal e camada de baixo nível para transformar a central **GM ACDelco E83** (NXP **MPC5565**) em uma ECU open-source de alta performance.
+
+> **Status:** trabalho em andamento (fase de boot + eTPU1).  
+> **Hardware alvo:** GM ACDelco E83 · MPC5565 (e200z6 + eTPU1) · 2 MB Flash + 80 KB SRAM.
+
+## Objetivo
+
+Reaproveitar o hardware da E83 (drivers inteligentes, condicionadores de sinal, alimentação, etc.) e rodar um Engine Management System open-source em cima dele, migrando a lógica de controle de motor (originalmente desenvolvida em STM32) para uma camada HAL/BSP bare-metal no silício NXP.
+
+O projeto usa **Book E** (não VLE) com GCC mainline, reaproveitando a toolchain e a suíte de testes já validadas no porting GPEC2A (MPC5674F).
+
+## Arquitetura do silício (resumo)
+
+| Recurso              | Valor / Observação                          |
+|----------------------|---------------------------------------------|
+| Núcleo               | e200z6 (Book E)                             |
+| Flash                | 2 MB + Shadow Block (ECC)                   |
+| SRAM                 | 80 KB (errata e1538)                        |
+| eTPU                 | eTPU1 (não eTPU2!)                          |
+| eTPU Code RAM (SCM)  | 12 KB                                       |
+| Imagem eTPU usada    | AN4907 Engine Control Set (9172 B)          |
+| Canais críticos      | CRANK → eTPUA[0] · KNOCK → eTPUA[26..31]    |
+
+## Estrutura atual do repositório
+
+```
+firmware/
+  etpu1/          → headers + imagem eTPU1 da AN4907 (gerados, DO NOT EDIT)
+  mpc5565/        → crt0.S, linker, clock, flash_biu, check.sh, boot_defs.h
+public/assets/aistudio/  → fontes eTPU, planejamento detalhado, PDF de análise
+src/              → scaffold React (AI Studio) — ainda não usado pelo firmware
+```
+
+## Toolchain
+
+- `powerpc-linux-gnu-gcc-13` (ou superior) com `-mcpu=8548 -msoft-float`
+- Book E clássico (`RCHW = 0x005A`)
+- Verificação estática: `firmware/mpc5565/check.sh`
+
+```bash
+cd firmware/mpc5565
+./check.sh          # monta, linka, audita mnemônicos e SPRs contra o e200z6
+```
+
+O script **não executa no chip** — apenas valida estaticamente que o binário é legal para o núcleo.
+
+## eTPU1 (Engine Control Set — AN4907)
+
+Funções incluídas na imagem:
+
+| Função   | Número | Uso principal                  |
+|----------|--------|--------------------------------|
+| CAM      | 0      | Posição do comando             |
+| CRANK    | 1      | Posição do virabrequim (ângulo)|
+| FUEL     | …      | Injeção                        |
+| SPARK    | 6      | Ignição                        |
+| KNOCK    | 5      | Janela de detonação            |
+| TG       | …      | Torque / outros                |
+
+**Aviso crítico:** nunca use a configuração eTPU2 (pasta “ETPU2 configuration” da AN4907SW). Os opcodes travam o eTPU do MPC5565.
+
+## Documentação técnica
+
+O planejamento completo e auditado está em:
+
+```
+public/assets/aistudio/planejamento_baremetal_mpc5565_e83_v2_*.md
+```
+
+Ele cobre:
+
+- Backup / censura da Flash / JTAG
+- Mapeamento de pinos e portões de hardware do eTPU
+- Startup (RCHW, TLB, ECC, INTC)
+- Configuração correta de TCR1/TCR2 no eTPU1
+- Inicialização do eTPU a partir do demo oficial da AN4908
+
+## Licenciamento
+
+- Código próprio: a definir (provavelmente Apache-2.0 ou GPL, a confirmar).
+- Arquivos `etpu_*_auto.h`, `etpu_set.h` e fontes da biblioteca eTPU:  
+  **Copyright Freescale/NXP — All Rights Reserved — DO NOT EDIT**.  
+  São distribuídos apenas como referência necessária para o build.
+
+## Roadmap (resumo)
+
+1. [x] crt0 + linker + verificação estática
+2. [x] Imagem eTPU1 da AN4907 integrada
+3. [ ] Mapeamento completo de pinos da placa E83
+4. [ ] Confirmação de censura / backup via BAM ou software GM
+5. [ ] Reescrita limpa de `etpu_init.c` a partir do `etpu_gct.c` da AN4908
+6. [ ] Medição do cristal e configuração definitiva do FMPLL
+7. [ ] Integração com a lógica de controle de motor do OpenEMS
+
+## Avisos
+
+- Este firmware **ainda não foi executado em hardware real**.
+- Qualquer gravação na Flash da E83 deve ser precedida de backup completo (incluindo Shadow Block).
+- A palavra de censura em `0x00FF_FDE0/FDE2` pode impedir o uso de JTAG/Nexus.
+
+## Contribuindo
+
+Abra issues ou PRs. Preferência por mudanças pequenas e bem documentadas, especialmente em tudo que toca boot, eTPU ou pinagem.
+
+---
+
+*Gerado a partir do planejamento técnico auditado em 2026-12-20.*
