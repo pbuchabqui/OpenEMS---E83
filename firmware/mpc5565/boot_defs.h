@@ -13,6 +13,10 @@
 #define MSR_EE             0x8000
 #define MSR_ME             0x1000
 
+/* TSR (CORE Fig. 2-25, SPR 336, w1c): DIS = bit 36 = 0x0800_0000. Metade alta para o lis do crt0; o timebase.c
+ * confere contra o numero de bit. */
+#define TSR_DIS_H          0x0800
+
 #define INTC_BASE_H        0xFFF4          /* INTC 0xFFF4_8000 (RM Tabela 10-3) */
 #define INTC_VECTORS       232             /* RM 10.x: 231 utilizaveis + 1 reservado, total 232 */
 

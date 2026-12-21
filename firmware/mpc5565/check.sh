@@ -13,7 +13,9 @@
 #      a do eTPU2 reprova) e passa pelas mesmas auditorias 4 e 5;
 #   7. HAL clock.c/flash_biu.c: o clock.h aceita os cristais validos e barra os invalidos; a escrita do
 #      FLASH_BIUCR fica na SRAM, e chamada por bctrl e nao le memoria; etpu_init.c reprova clock diferente
-#      de 80 MHz; os headers compilam em C++17 com extern "C".
+#      de 80 MHz; os headers compilam em C++17 com extern "C";
+#   8. INTC e base de tempo: tabela de ISRs no inicio da SRAM com a imagem em e83_trap; IVOR10 no e83_dec_isr,
+#      que limpa TSR[DIS] antes do C e nao toca no INTC; e83_tick_isr forte no link completo.
 # Requer powerpc-linux-gnu-gcc-13 (ou CC_PPC). Sem ele, FALHA (um verde sem verificar nada nao vale).
 set -u
 cd "$(dirname "$0")"
@@ -63,10 +65,26 @@ for v in $("$NM" "$OUT/e83.elf" | awk '$3 ~ /^e83_vec_/ { print $1 }'); do
 done
 nvec=$("$NM" "$OUT/e83.elf" | grep -c ' e83_vec_')
 [ "$nvec" -eq 18 ] || bad "esperados 18 vetores (IVOR0-8, 10-15 e 32-34, externa incluida), achei $nvec"
-t=$((16#$(sym e83_isr_table)))
+t=$((16#$(sym e83_isr_table))); te=$((16#$(sym e83_isr_table_end)))
 [ $((t & 0x7FF)) -eq 0 ] || bad "tabela do INTC nao alinhada em 2 KB"
-tsz=$("$OBJDUMP" -h "$OUT/e83.elf" | awk '$2 == ".isr_table" { print $3 }')
-[ $((16#$tsz)) -eq $((232 * 4)) ] || bad ".isr_table tem 0x$tsz bytes, esperado 232 x 4"
+[ $((te - t)) -eq $((232 * 4)) ] || bad "tabela do INTC tem $((te - t)) bytes, esperado 232 x 4"
+# Na SRAM (o intc.c escreve nela) e no inicio da .data (o crt0 copia a imagem da Flash).
+[ "$t" -eq $((16#40000000)) ] || bad "tabela do INTC em 0x$(printf %x $t), esperado o inicio da .data em 0x4000_0000"
+# Imagem inicial: as 232 entradas apontam para e83_trap (fonte sem handler reinicia o chip).
+ntrap=$("$OBJDUMP" -s -j .data --start-address=$t --stop-address=$te "$OUT/e83.elf" \
+    | awk -v w="$(sym e83_trap)" '/^ 4/ { for (i = 2; i <= 5; i++) if ($i == w) n++ } END { print n + 0 }')
+[ "$ntrap" -eq 232 ] || bad "imagem da tabela do INTC: $ntrap de 232 entradas em e83_trap"
+# IVOR10 vai para o handler do decrementer, que limpa o TSR (SPR 336) antes de chamar o C e nao toca no INTC.
+"$OBJDUMP" -d "$OUT/e83.elf" | awk '/<e83_vec_decrementer>:/ { getline; print; exit }' | grep -q '<e83_dec_isr>' \
+    || bad "e83_vec_decrementer nao desvia para e83_dec_isr"
+dec=$("$OBJDUMP" -d -M raw --no-show-raw-insn "$OUT/e83.elf" | awk '/<e83_dec_isr>:/ { p = 1; next } p && /^$/ { exit } p')
+echo "$dec" | awk '/mtspr[ \t]+336,/ { m = NR } /bl[ \t].*<e83_tick_isr>/ { b = NR } END { exit !(m && b && m < b) }' \
+    || bad "e83_dec_isr nao limpa o TSR (mtspr 336) antes de chamar e83_tick_isr"
+echo "$dec" | grep -q 'addis[[:space:]]\+r3,0,2048$' || bad "e83_dec_isr nao grava TSR[DIS] = 0x0800_0000"
+# INTC = 0xFFF4_8000: em modo cru o lis sai como "addis rN,0,-12".
+echo "$dec" | grep -q 'addis[[:space:]]\+r[0-9]\+,0,-12$' && bad "e83_dec_isr acessa o INTC (o DEC nao e fonte do INTC)"
+echo "$("$OBJDUMP" -d -M raw --no-show-raw-insn "$OUT/e83.elf" | awk '/<e83_external_isr>:/ { p = 1; next } p && /^$/ { exit } p')" \
+    | grep -q 'addis[[:space:]]\+r[0-9]\+,0,-12$' || bad "o padrao do INTC (addis rN,0,-12) nao casa nem no e83_external_isr"
 
 # 3. Simbolos indefinidos (o --no-undefined ja barra; confere de novo)
 u=$("$NM" -u "$OUT/e83.elf"); [ -z "$u" ] || bad "indefinidos: $u"
@@ -86,8 +104,9 @@ dlma=$((16#$(sec .data 5))); dsz=$((16#$(sec .data 3)))
 
 # 4 e 5. Auditoria de um ELF: mnemonicos contra a Tabela 3-9 do e200z6 e SPRs contra a lista conferida.
 grep -v '^#' e200z6_mnemonics.txt | sort -u > "$OUT/z6.txt"
-# SPRs da Fig. 3-2 do RM/CORE que o codigo usa (1/8/9 = XER/LR/CTR, que o modo cru mostra como mtspr/mfspr).
-ok_spr=" 1 8 9 26 27 63 284 285 400 401 402 403 404 405 406 407 408 410 411 412 413 414 415 528 529 530 572 1008 1013 "
+# SPRs da Fig. 3-2 do RM/CORE que o codigo usa (1/8/9 = XER/LR/CTR, que o modo cru mostra como mtspr/mfspr;
+# 22/54 = DEC/DECAR, 268/269 = leitura de TBL/TBU, 336/340 = TSR/TCR).
+ok_spr=" 1 8 9 22 26 27 54 63 268 269 284 285 336 340 400 401 402 403 404 405 406 407 408 410 411 412 413 414 415 528 529 530 572 1008 1013 "
 audit() {   # $1 = ELF, $2 = arquivo de saida com os mnemonicos
     # O objdump chama de "sync" o opcode 0x7C0004AC, que no e200z6 e o msync (Tabela 3-9). So esse encoding vira
     # msync; qualquer outro sync (lwsync = 0x7C2004AC, por exemplo) fica com o nome e reprova.
@@ -107,7 +126,7 @@ audit() {   # $1 = ELF, $2 = arquivo de saida com os mnemonicos
 }
 flash_of() {
     local f=0 h
-    for h in $("$OBJDUMP" -h "$1" | awk '$2 ~ /^\.(rchw|vectors|text|isr_table|rodata|init_array|data)$/ { print $3 }'); do
+    for h in $("$OBJDUMP" -h "$1" | awk '$2 ~ /^\.(rchw|vectors|text|rodata|init_array|data)$/ { print $3 }'); do
         f=$((f + 16#$h))
     done
     echo $f
@@ -142,11 +161,15 @@ cat > "$E/main_etpu.c" <<'EOF2'
 #include <stdint.h>
 #include "clock.h"
 #include "flash_biu.h"
+#include "intc.h"
+#include "timebase.h"
 int32_t e83_etpu_init(void);
 void e83_etpu_start(void);
 void e83_trap(void) __attribute__((noreturn));
 volatile int32_t e83_clock_err;
 volatile int32_t e83_etpu_err;
+volatile uint32_t e83_sw0_count;
+static void sw0_isr(void) { e83_intc_sw_clear(0u); e83_sw0_count = e83_sw0_count + 1u; }
 int main(void)
 {
     /* Sequencia de referencia: sem clock certo nao ha eTPU (tempos errados); o trap reinicia o chip. */
@@ -155,11 +178,22 @@ int main(void)
         e83_trap();
     }
     e83_flash_biu_init();
+    /* Com o clock final: base de tempo, handlers do INTC e so entao MSR[EE] (o crt0 sai com EE = 0). */
+    e83_timebase_init();
+    if (e83_intc_install(0u, sw0_isr, 1u) != E83_INTC_OK) {
+        e83_trap();
+    }
     e83_etpu_err = e83_etpu_init();
     if (e83_etpu_err == 0) {
         e83_etpu_start();
     }
-    for (;;) { }
+    e83_irq_enable();
+    e83_intc_sw_raise(0u);
+    for (;;) {
+        uint32_t t0 = micros();
+        e83_delay_us(100u);
+        (void)(micros() - t0 + millis() + e83_ticks());
+    }
 }
 EOF2
 # E83_XTAL_HZ: o cristal da E83 ainda nao foi medido. 8 MHz aqui so para compilar a verificacao; o firmware real
@@ -170,7 +204,7 @@ objs="$OUT/crt0.o"
 "$CC" $ARCH -std=c99 -Wall -Wextra -Werror -fno-builtin -fno-tree-loop-distribute-patterns -c rt.c -o "$E/rt.o" \
     || bad "rt.c nao compila"
 objs="$objs $E/rt.o"
-for n in clock flash_biu; do
+for n in clock flash_biu intc timebase; do
     "$CC" $ARCH -std=c99 -Wall -Wextra -Werror -I. -DE83_XTAL_HZ=$XTAL_CHECK -c $n.c -o "$E/$n.o" || bad "$n.c nao compila"
     objs="$objs $E/$n.o"
 done
@@ -189,10 +223,11 @@ grep -q 'SYS_FREQ_HZ do eTPU difere' "$E/etpu_96.err" || bad "etpu_init.c: o ass
 # Os headers servem ao codigo C++17 do OpenEMS (extern "C", static_assert).
 CXX="${CXX_PPC:-powerpc-linux-gnu-g++-13}"
 if command -v "$CXX" > /dev/null; then
-    printf '#include "clock.h"\n#include "flash_biu.h"\nint f() { e83_flash_biu_init(); return e83_clock_init(); }\n' > "$E/hdr.cpp"
+    printf '#include "clock.h"\n#include "flash_biu.h"\n#include "intc.h"\n#include "timebase.h"\nextern \"C\" uint32_t millis(void) noexcept;\nextern \"C\" uint32_t micros(void) noexcept;\nint f() { e83_flash_biu_init(); e83_irq_enable(); return e83_clock_init() + (int)millis(); }\n' > "$E/hdr.cpp"
     "$CXX" $ARCH -std=c++17 -Wall -Wextra -Werror -I. -DE83_XTAL_HZ=$XTAL_CHECK -c "$E/hdr.cpp" -o "$E/hdr.o" \
         || bad "clock.h/flash_biu.h nao compilam em C++17"
     "$NM" "$E/hdr.o" | grep -q ' U e83_clock_init$' || bad "clock.h sem extern \"C\" (nome C++ mutilado)"
+    "$NM" "$E/hdr.o" | grep -q ' U millis$' || bad "timebase.h sem extern \"C\" (millis mutilado)"
 else
     bad "$CXX nao encontrado: headers nao testados em C++"
 fi
@@ -226,6 +261,11 @@ if "$CC" $ARCH -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none -Wl,-
         && bad "e83_flash_biucr_write_ram tem instrucao alem de sync/isync/stw/blr: $(echo "$body" | tr '\n' ' ')"
     "$OBJDUMP" -d --no-show-raw-insn "$OUT/e83_etpu.elf" | awk '/<e83_flash_biu_init>:/ { p = 1; next } p && /^$/ { exit } p' \
         | grep -q bctrl || bad "e83_flash_biu_init nao chama a funcao da SRAM por bctrl"
+    # Tick: o e83_tick_isr forte do timebase.c vence o fraco do crt0 (so blr, 4 B), e o handler do DEC chama ele.
+    tsz=$("$NM" -S "$OUT/e83_etpu.elf" | awk '$4 == "e83_tick_isr" { print $3 }')
+    [ -n "$tsz" ] && [ "$tsz" = T ] && [ $((16#$("$NM" -S "$OUT/e83_etpu.elf" | awk '$4 == "e83_tick_isr" { print $2 }'))) -gt 4 ] \
+        || bad "e83_tick_isr do timebase.c nao entrou no link (ficou o fraco do crt0)"
+    [ "$(sym2 e83_isr_table)" = 40000000 ] || bad "e83_etpu.elf: tabela do INTC fora do inicio da SRAM"
     audit "$OUT/e83_etpu.elf" "$OUT/mnem_etpu.txt"
     echo "check: crt0+eTPU: $(wc -l < "$OUT/mnem_etpu.txt") mnemonicos distintos; Flash $(flash_of "$OUT/e83_etpu.elf") B; RAM .data+.bss $(ram_of "$OUT/e83_etpu.elf") B; etpu_code $((16#${csz:-0})) B; $OUT/e83_etpu.elf"
 else

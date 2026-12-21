@@ -31,7 +31,7 @@ firmware/
   etpu1/              → headers gerados + imagem eTPU1 da AN4907 (DO NOT EDIT)
   etpu/lib/           → API C da biblioteca eTPU da AN4907 (NXP) + knock_filter.c
   etpu/e83/           → etpu_init.c da placa E83
-  mpc5565/            → crt0.S, linker, clock, flash_biu, check.sh
+  mpc5565/            → crt0.S, linker, clock, flash_biu, intc, timebase, check.sh
 public/assets/aistudio/  → plano completo e PDF de análise (export AI Studio)
 src/                  → scaffold React (AI Studio) — não usado pelo firmware
 ```
@@ -95,8 +95,9 @@ O plano cobre: backup / censura / JTAG, mapeamento de pinos, startup (RCHW, TLB,
 6. [ ] Mapeamento completo de pinos da placa E83
 7. [ ] Medição do cristal (`E83_XTAL_HZ`, obrigatório no build) e da grade de velocidade do chip
 8. [ ] Confirmação de censura / backup via BAM ou software GM
-9. [ ] INTC (registro de handlers), SIU e eQADC
-10. [ ] Integração com a lógica de controle de motor do OpenEMS
+9. [x] INTC (handlers registrados em tempo de execução) e base de tempo (tick pelo decrementer, `millis()`/`micros()`)
+10. [ ] SIU e eQADC (depois da matriz de pinos)
+11. [ ] Integração com a lógica de controle de motor do OpenEMS
 
 ## Avisos
 

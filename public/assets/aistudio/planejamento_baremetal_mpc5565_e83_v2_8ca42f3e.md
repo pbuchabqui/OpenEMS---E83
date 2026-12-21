@@ -484,3 +484,24 @@ Nesta etapa, a lógica de controle do seu projeto STM32 é conectada aos perifé
   - `etpu_code` = 9172 B (a imagem do eTPU2 reprova);
   - 54 mnemônicos, todos do e200z6;
   - cerca de 20 KB de Flash e 424 B de `.data`+`.bss`.
+- **INTC e base de tempo (2026-12-21):** `firmware/mpc5565/intc.c/.h` e `timebase.c/.h`. Verificação estática, nada executado no chip.
+  - **Tabela de ISRs na SRAM:** fica no início da `.data` (0x4000_0000, alinhamento de 2 KB de graça), e o `crt0` copia a imagem com as 232 entradas em `e83_trap`. `e83_intc_install(vetor, handler, prioridade)` grava a entrada, faz `msync` e só então a `INTC_PSRn` (RM 10.3.1.6: não mudar a PRIn com o pedido ativo, então o periférico só liga a interrupção depois). Prioridade 0 é recusada, porque nunca passa do CPR.
+  - **Também no `intc.h`:** pedidos por software 0–7 (`INTC_SSCIRn`), teto de prioridade com as barreiras do RM 10.5.5.2 (só sobe: pedir menos que o CPR atual não muda nada) e `e83_irq_enable`/`save`/`restore` (`wrteei`/`wrtee`).
+  - **Errata conferida (`MPC5565ACE`) para INTC, decrementer, time base e HID0:** nada se aplica a este código. Só a `e1031` toca no assunto: CINV/CLFC da cache abortados por interrupção externa mesmo com `MSR[EE] = 0`; o contorno sobe o CPR a 15 com `e83_intc_raise_priority(15)`. Vale quando a cache for ligada.
+  - **`MSR[EE]`:** o `crt0` agora liga só o `MSR[ME]`. O `main` chama `e83_irq_enable()` depois de clock, INTC e base de tempo, como o `clock.h` já pedia (antes o `crt0` ligava `EE` antes do `main`).
+  - **Tick pelo decrementer (IVOR10):**
+    - Handler próprio em assembly (`e83_dec_isr`), com o mesmo quadro de 80 B do externo, que agora é uma macro compartilhada.
+    - Limpa `TSR[DIS]` **antes** de chamar o C, para um handler que passe do período não perder o evento seguinte.
+    - Não lê o `IACKR` nem escreve o `EOIR`: o DEC é exceção do núcleo, não fonte do INTC.
+    - Inicialização: `DIE` desligado, `DECAR` e `DEC` = `E83_FSYS_HZ`/`E83_TICK_HZ` (80000 para 1 ms), `DIS` limpo, `DIE` + `ARE` ligados, com o `TCR` lido e regravado (o `WRC` trava quando ≠ 0).
+    - Período: pela leitura do CORE 2.9.5, `DECAR` ciclos por evento. Se o silício usar `DECAR` + 1, o tick erra 12,5 ppm.
+  - **`millis()`/`micros()`:** mesmo contrato do OpenEMS (`uint32_t`, `extern "C"`, dão a volta), calculados do TB de 64 bits (`mfspr` 269/268/269 com releitura), não do contador do tick. Só valem depois do `e83_clock_init()`, porque o TB conta no clock do sistema.
+  - **Bits conferidos por `_Static_assert` a cada build:** `TCR[DIE]` = bit 37, `TCR[ARE]` = bit 41, `TSR[DIS]` = bit 36, e o `TSR_DIS_H` do `crt0` igual a `TSR[DIS]`.
+  - **`check.sh`:**
+    - Tabela no início da SRAM, 232 × 4 B, com a imagem inicial toda em `e83_trap`.
+    - IVOR10 desvia para `e83_dec_isr`, que grava `0x0800_0000` no SPR 336 antes de chamar o C e não toca no INTC.
+    - O `e83_tick_isr` forte vence o fraco do `crt0`.
+    - SPRs novos na lista: 22, 54, 268, 269, 336 e 340.
+    - Headers em C++17, com `millis()`/`micros()` `noexcept` como no `hal/stm32h562/system.h` do OpenEMS (o `check.sh` redeclara os dois assim e reprova se divergir).
+  - **Testes negativos, rodados uma vez à mão (não fazem parte do `check.sh`):** seis erros injetados reprovaram pelo motivo certo: DEC indo para o trap, tabela na Flash (ASSERT do linker), SPR 409 no lugar do TSR, `DIE`/`DIS` trocados (`_Static_assert`), `TSR_DIS_H` errado e `TSR` limpo depois do C.
+  - **Medição:** crt0 + HAL + eTPU = 22,6 KB de Flash e 1,4 KB de `.data`+`.bss` (a tabela ocupa 928 B da SRAM).

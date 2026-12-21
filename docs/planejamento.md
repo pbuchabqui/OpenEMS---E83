@@ -12,6 +12,7 @@ Este arquivo só aponta para ele e lista o estado. Não copie decisões para cá
 - Headers eTPU1 da AN4907 em `firmware/etpu1/`; biblioteca em `firmware/etpu/lib/`.
 - `etpu_init.c` reescrito a partir do `etpu_gct.c` da AN4908, em `firmware/etpu/e83/`.
 - HAL do FMPLL (80 MHz) e do `FLASH_BIUCR` (escrita a partir da SRAM).
+- INTC (tabela de ISRs na SRAM, registro em tempo de execução) e base de tempo (tick pelo decrementer, `millis()`/`micros()` pelo TB).
 - `firmware/mpc5565/check.sh` cobre tudo isso.
 
 ## Pendente (depende da bancada)
@@ -22,7 +23,8 @@ Este arquivo só aponta para ele e lista o estado. Não copie decisões para cá
 
 ## Próximo no firmware
 
-- INTC (registro de handlers), depois SIU e eQADC após a matriz de pinos.
+- Linkar a lógica de motor do OpenEMS na E83 atrás de uma interface de HAL (stubs onde falta driver).
+- SIU e eQADC após a matriz de pinos.
 
 ---
 

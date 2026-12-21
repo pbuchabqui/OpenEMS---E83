@@ -12,6 +12,8 @@
  *   - FMPLL: depende do cristal da E83, ainda nao medido.
  *   - FLASH_BIUCR: nao pode ser escrito executando da Flash (RM 13.3.2.8); precisa de rotina copiada para a SRAM.
  *   - Cache: nao e ligada aqui.
+ *   - MSR[EE]: o crt0 liga so o MSR[ME]. O main configura clock, INTC e base de tempo e so entao chama
+ *     e83_irq_enable() (intc.h); assim o FMPLL sobe com as interrupcoes desligadas, como o clock.h pede.
  *
  * Diferencas para o boot.S do MPC5674F:
  *   - RCHW 0x005A (sem o bit SWT, reservado no MPC5565); sem servico de SWT (o modulo nao existe; o watchdog do
@@ -23,7 +25,9 @@
  *   - IVOR9 nao e gravado: a interrupcao nao existe no z6 (CORE, nota 4 da tabela de SPRs) e o manual nao diz se
  *     o SPR 409 existe.
  *   - ECC: 80 KB, 640 x stmw r0 (128 B), sem servico de watchdog no meio.
- *   - INTC com 232 vetores.
+ *   - INTC com 232 vetores; a tabela de ISRs fica na SRAM (inicio da .data, copiada daqui com todas as entradas
+ *     em e83_trap) para que a HAL registre handlers em tempo de execucao (intc.c).
+ *   - Decrementer (IVOR10) com handler proprio: limpa TSR[DIS] e chama e83_tick_isr (timebase.c).
  */
 #include "boot_defs.h"
 
@@ -183,14 +187,15 @@ _start:
     cmplw   r3, r4
     blt     7b
 8:
-    /* 12. MCSR de novo, logo antes de ligar o machine check; depois MSR[ME] e MSR[EE], e main. */
+    /* 12. MCSR de novo, logo antes de ligar o machine check; depois MSR[ME] e main. MSR[EE] fica desligado ate
+           o main chamar e83_irq_enable() (ver cabecalho). */
     mfspr   r3, 572
     mtspr   572, r3
     li      r3, 0
     mtspr   572, r3
     isync
     mfmsr   r3
-    ori     r3, r3, MSR_ME | MSR_EE
+    ori     r3, r3, MSR_ME
     mtmsr   r3
     isync
     bl      main
@@ -198,9 +203,11 @@ _start:
     .size   _start, . - _start
 
 /* ---------------------------------------------------------------------------------------------------------
- * Vetores. 16 bytes por entrada (IVORn em multiplos de 16). Todos, menos a externa, vao para e83_trap
- * (reset por software; ver abaixo). A externa trata o INTC em modo vetor por software: le o IACKR, chama o
- * handler da tabela, msync, escreve o EOIR. Sem aninhamento (o hardware limpa MSR[EE] na entrada).
+ * Vetores. 16 bytes por entrada (IVORn em multiplos de 16). Todos, menos a externa e o decrementer, vao para
+ * e83_trap (reset por software; ver abaixo). A externa trata o INTC em modo vetor por software: le o IACKR, chama
+ * o handler da tabela, msync, escreve o EOIR. O decrementer e excecao do nucleo, nao fonte do INTC: nao le o
+ * IACKR nem escreve o EOIR (isso desempilharia a prioridade do INTC). Sem aninhamento: o hardware limpa MSR[EE]
+ * na entrada das duas.
  * ------------------------------------------------------------------------------------------------------ */
     .section .vectors, "ax"
     .balign 16
@@ -224,7 +231,10 @@ e83_vec_external:
     VEC e83_vec_program
     VEC e83_vec_fpu
     VEC e83_vec_syscall
-    VEC e83_vec_decrementer
+    .balign 16
+    .globl  e83_vec_decrementer
+e83_vec_decrementer:
+    b       e83_dec_isr
     VEC e83_vec_fit
     VEC e83_vec_watchdog
     VEC e83_vec_dtlb
@@ -255,10 +265,9 @@ e83_trap:
 #endif
 
 /* Frame de 80 B: r0, r3-r12, cr, lr, ctr, xer, srr0, srr1 (SysV: r3-r12 volateis). Sem SPE no build
- * (-msoft-float, MSR[SPE] = 0), entao a metade alta dos GPRs nao precisa ser salva. */
-    .globl  e83_external_isr
-    .type   e83_external_isr, @function
-e83_external_isr:
+ * (-msoft-float, MSR[SPE] = 0), entao a metade alta dos GPRs nao precisa ser salva. 80 e multiplo de 16: a pilha
+ * segue alinhada para o C, e a palavra 4(r1) fica livre para o LR que o handler em C salva. */
+    .macro  ISR_SAVE
     stwu    r1, -80(r1)
     stw     r0, 8(r1)
     stw     r3, 12(r1)
@@ -283,15 +292,8 @@ e83_external_isr:
     stw     r0, 68(r1)
     mfspr   r0, 27                  /* SRR1 */
     stw     r0, 72(r1)
-    LOAD_INTC r3
-    lwz     r4, 0x10(r3)            /* INTC_IACKR: reconhece e devolve o endereco da entrada da tabela */
-    lwz     r4, 0(r4)               /* endereco do handler */
-    mtctr   r4
-    bctrl
-    LOAD_INTC r3
-    msync                           /* escrita que limpa a fonte termina antes do EOIR */
-    li      r4, 0
-    stw     r4, 0x18(r3)            /* INTC_EOIR */
+    .endm
+    .macro  ISR_RESTORE
     lwz     r0, 72(r1)
     mtspr   27, r0
     lwz     r0, 68(r1)
@@ -316,18 +318,55 @@ e83_external_isr:
     lwz     r11, 44(r1)
     lwz     r12, 48(r1)
     addi    r1, r1, 80
+    .endm
+
+    .globl  e83_external_isr
+    .type   e83_external_isr, @function
+e83_external_isr:
+    ISR_SAVE
+    LOAD_INTC r3
+    lwz     r4, 0x10(r3)            /* INTC_IACKR: reconhece e devolve o endereco da entrada da tabela */
+    lwz     r4, 0(r4)               /* endereco do handler */
+    mtctr   r4
+    bctrl
+    LOAD_INTC r3
+    msync                           /* escrita que limpa a fonte termina antes do EOIR */
+    li      r4, 0
+    stw     r4, 0x18(r3)            /* INTC_EOIR */
+    ISR_RESTORE
     rfi
     .size   e83_external_isr, . - e83_external_isr
 
-    /* Tabela de ISRs do INTC (232 palavras, alinhada em 2 KB porque o VTBA tem 21 bits). Todas apontam para o
-       laco ate uma fonte ganhar handler (a HAL troca a entrada; a tabela fica na Flash, entao para trocar em
-       tempo de execucao ela teria de ir para a SRAM). */
-    .section .isr_table, "a"
+/* Decrementer (IVOR10). TSR[DIS] e limpo ANTES do handler: se o handler passar de um periodo, o proximo evento
+ * fica pendente em vez de se perder. e83_tick_isr e fraco aqui (so blr); o timebase.c traz o forte. */
+    .globl  e83_dec_isr
+    .type   e83_dec_isr, @function
+e83_dec_isr:
+    ISR_SAVE
+    lis     r3, TSR_DIS_H
+    mtspr   336, r3                 /* TSR: w1c, so o DIS */
+    bl      e83_tick_isr
+    ISR_RESTORE
+    rfi
+    .size   e83_dec_isr, . - e83_dec_isr
+
+    .weak   e83_tick_isr
+    .type   e83_tick_isr, @function
+e83_tick_isr:
+    blr
+    .size   e83_tick_isr, . - e83_tick_isr
+
+    /* Tabela de ISRs do INTC (232 palavras, alinhada em 2 KB porque o VTBA tem 21 bits). Fica na SRAM: o linker
+       a poe no inicio da .data, e o crt0 copia a imagem da Flash com todas as entradas em e83_trap (uma fonte sem
+       handler reinicia o chip). e83_intc_install() (intc.c) troca a entrada. */
+    .section .isr_table_ram, "aw"
     .balign 2048
     .globl  e83_isr_table
 e83_isr_table:
     .rept   INTC_VECTORS
     .long   e83_trap
     .endr
+    .globl  e83_isr_table_end
+e83_isr_table_end:
 
     .section .note.GNU-stack, "", @progbits

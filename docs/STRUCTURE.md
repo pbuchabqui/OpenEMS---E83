@@ -8,7 +8,7 @@ OpenEMS---E83/
 │   ├── STRUCTURE.md
 │   └── planejamento.md
 ├── firmware/
-│   ├── mpc5565/          # boot, clock, flash, linker, check.sh
+│   ├── mpc5565/          # boot, clock, flash, INTC, base de tempo, linker, check.sh
 │   ├── etpu1/            # headers gerados AN4907 (DO NOT EDIT)
 │   └── etpu/
 │       ├── ORIGEM.txt

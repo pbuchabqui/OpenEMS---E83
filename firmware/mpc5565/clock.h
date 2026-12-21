@@ -18,7 +18,9 @@
 #ifdef __cplusplus
 extern "C" {
 #define E83_STATIC_ASSERT(c, m) static_assert(c, m)
+#define E83_NOEXCEPT noexcept
 #else
+#define E83_NOEXCEPT
 #define E83_STATIC_ASSERT(c, m) _Static_assert(c, m)
 #endif
 
