@@ -23,15 +23,18 @@ O projeto usa **Book E** (não VLE) com GCC mainline, reaproveitando a toolchain
 | Imagem eTPU usada    | AN4907 Engine Control Set (9172 B)          |
 | Canais críticos      | CRANK → eTPUA[0] · KNOCK → eTPUA[26..31]    |
 
-## Estrutura atual do repositório
+## Estrutura do repositório
 
 ```
+docs/                 → documentação (planejamento, estrutura alvo)
 firmware/
-  etpu1/          → headers + imagem eTPU1 da AN4907 (gerados, DO NOT EDIT)
-  mpc5565/        → crt0.S, linker, clock, flash_biu, check.sh, boot_defs.h
-public/assets/aistudio/  → fontes eTPU, planejamento detalhado, PDF de análise
-src/              → scaffold React (AI Studio) — ainda não usado pelo firmware
+  etpu1/              → headers + imagem eTPU1 da AN4907 (DO NOT EDIT)
+  mpc5565/            → crt0.S, linker, clock, flash_biu, check.sh
+public/assets/aistudio/  → fontes eTPU (.c), PDF, legado AI Studio
+src/                  → scaffold React (AI Studio) — não usado pelo firmware
 ```
+
+Detalhes da migração e layout alvo: **[docs/STRUCTURE.md](docs/STRUCTURE.md)**.
 
 ## Toolchain
 
@@ -48,8 +51,6 @@ O script **não executa no chip** — apenas valida estaticamente que o binário
 
 ## eTPU1 (Engine Control Set — AN4907)
 
-Funções incluídas na imagem:
-
 | Função   | Número | Uso principal                  |
 |----------|--------|--------------------------------|
 | CAM      | 0      | Posição do comando             |
@@ -63,19 +64,13 @@ Funções incluídas na imagem:
 
 ## Documentação técnica
 
-O planejamento completo e auditado está em:
+| Documento | Conteúdo |
+|-----------|----------|
+| [docs/planejamento.md](docs/planejamento.md) | Resumo das decisões críticas + link para o plano completo |
+| [docs/STRUCTURE.md](docs/STRUCTURE.md) | Layout alvo e estado da reorganização |
+| Plano completo (~60 KB) | `public/assets/aistudio/planejamento_baremetal_mpc5565_e83_v2_*.md` |
 
-```
-public/assets/aistudio/planejamento_baremetal_mpc5565_e83_v2_*.md
-```
-
-Ele cobre:
-
-- Backup / censura da Flash / JTAG
-- Mapeamento de pinos e portões de hardware do eTPU
-- Startup (RCHW, TLB, ECC, INTC)
-- Configuração correta de TCR1/TCR2 no eTPU1
-- Inicialização do eTPU a partir do demo oficial da AN4908
+O plano cobre: backup / censura / JTAG, mapeamento de pinos, startup (RCHW, TLB, ECC, INTC), TCR1/TCR2 no eTPU1, e inicialização a partir da AN4908.
 
 ## Licenciamento
 
@@ -88,11 +83,12 @@ Ele cobre:
 
 1. [x] crt0 + linker + verificação estática
 2. [x] Imagem eTPU1 da AN4907 integrada
-3. [ ] Mapeamento completo de pinos da placa E83
-4. [ ] Confirmação de censura / backup via BAM ou software GM
-5. [ ] Reescrita limpa de `etpu_init.c` a partir do `etpu_gct.c` da AN4908
-6. [ ] Medição do cristal e configuração definitiva do FMPLL
-7. [ ] Integração com a lógica de controle de motor do OpenEMS
+3. [x] Documentação inicial (`README`, `docs/`)
+4. [ ] Mapeamento completo de pinos da placa E83
+5. [ ] Confirmação de censura / backup via BAM ou software GM
+6. [ ] Reescrita limpa de `etpu_init.c` a partir do `etpu_gct.c` da AN4908
+7. [ ] Medição do cristal e configuração definitiva do FMPLL
+8. [ ] Integração com a lógica de controle de motor do OpenEMS
 
 ## Avisos
 
@@ -106,4 +102,4 @@ Abra issues ou PRs. Preferência por mudanças pequenas e bem documentadas, espe
 
 ---
 
-*Gerado a partir do planejamento técnico auditado em 2026-12-20.*
+*Planejamento técnico auditado em 2026-12-20 · docs reorganizados em 2026-12-21.*
