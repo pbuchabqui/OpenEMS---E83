@@ -45,6 +45,7 @@ struct fuel_config_t fuel_last[4];
 struct single_spark_config_t spark_ss_last[4];
 uint8_t spark_gen_last[4];
 uint32_t spark_multi_on_last[4];
+uint32_t spark_multi_off_last[4];
 bool spark_busy = false;
 void clear_calls() {
     std::memset(fuel_cfg_calls, 0, sizeof fuel_cfg_calls);
@@ -117,6 +118,7 @@ uint32_t fs_etpu_spark_config(struct spark_instance_t* p, struct spark_config_t*
     fake::spark_ss_last[spark_idx(p)] = *c->p_single_spark_config;
     fake::spark_gen_last[spark_idx(p)] = c->generation_disable;
     fake::spark_multi_on_last[spark_idx(p)] = c->multi_on_time;
+    fake::spark_multi_off_last[spark_idx(p)] = c->multi_off_time;
     return FS_ETPU_ERROR_NONE;
 }
 int32_t e83_etpu_init(void) { return 0; }
@@ -260,13 +262,26 @@ int main() {
     EXPECT_EQ(fake::sum(fake::spark_calls), 1);
     EXPECT_EQ(fake::spark_ss_last[1].end_angle, 117);
 
-    // Multi-spark: 2 extras, 0,5 ms entre eles.
+    // Multi-spark a 1000 rpm, 12 graus, 2 extras com 0,5 ms pedidos: a carga sobe para 3 ms, a pausa e 1 grau
+    // (6667 ticks) e so 1 extra cabe antes de 18 graus ATDC (a 2a cairia em 38 graus da principal).
     fake::clear_calls();
     ecu_sched_set_mspark(2u, 31250u, 18u);
     commit(120, 62500u, 156250u);
     EXPECT_EQ(fake::sum(fake::spark_calls), 4);
+    EXPECT_EQ(fake::spark_ss_last[0].multi_pulse_count, 1u);
+    EXPECT_EQ(fake::spark_multi_on_last[0], 120000u);
+    EXPECT_EQ(fake::spark_multi_off_last[0], 6666u);
+    EXPECT_EQ(fake::spark_ss_last[1].multi_pulse_count, 1u);     // cilindro 1 com 5 graus de retardo: janela 25
+    // A 600 rpm cabem 2.
+    fake::clear_calls();
+    fake::crank.period_norm = 66667u;
+    commit(120, 62500u, 156250u);
     EXPECT_EQ(fake::spark_ss_last[0].multi_pulse_count, 2u);
-    EXPECT_EQ(fake::spark_multi_on_last[0], 20000u);
+    EXPECT_EQ(fake::spark_multi_off_last[0], 11111u);
+    fake::crank.period_norm = 40000u;
+    ecu_sched_set_mspark(0u, 0u, 18u);
+    commit(120, 62500u, 156250u);
+    EXPECT_EQ(fake::spark_ss_last[0].multi_pulse_count, 0u);
 
     // Came em FULL_SYNC: borda nova no ciclo atual.
     uint16_t ang = 0u;

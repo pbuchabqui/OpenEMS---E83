@@ -84,6 +84,28 @@ int main() {
     EXPECT_EQ(cam_edge_x10(100, 10600), 900u);                   // dente 0 em 636 graus, borda em 6: 90 graus depois
     EXPECT_EQ(cam_edge_x10(100, 10600) <= 3599u, true);
 
+    // Multi-spark: carga >= 3 ms, pausa de 1 grau, limite ATDC (18 graus) a partir da faisca principal.
+    MsparkPlan m = mspark_plan(2u, 175000u, 18u, 100, 66667u);   // 600 rpm, 2,8 ms pedidos, 10 graus de avanco
+    EXPECT_EQ(m.on_tcr1, 120000u);                                // sobe para 3 ms
+    EXPECT_EQ(m.off_tcr1, 11111u);                                // 1 grau a 600 rpm
+    EXPECT_EQ(m.count, 2u);                                       // 11,8 e 23,6 graus < 28
+    m = mspark_plan(3u, 175000u, 18u, 100, 66667u);
+    EXPECT_EQ(m.count, 2u);                                       // a 3a (35,4 graus) passaria do limite
+    m = mspark_plan(3u, 175000u, 18u, 100, 40000u);               // 1000 rpm
+    EXPECT_EQ(m.count, 1u);                                       // 19,0 graus < 28; 38,0 nao
+    m = mspark_plan(3u, 175000u, 18u, 50, 40000u);                // retardo de 5 graus: janela 23
+    EXPECT_EQ(m.count, 1u);
+    m = mspark_plan(3u, 175000u, 18u, 100, 26667u);               // 1500 rpm: 1a extra em 28,0 graus = limite
+    EXPECT_EQ(m.count, 0u);
+    m = mspark_plan(2u, 250000u, 18u, 100, 66667u);               // 4 ms pedidos: mantidos
+    EXPECT_EQ(m.on_tcr1, 160000u);
+    EXPECT_EQ(m.count, 1u);                                       // passo de 4,28 ms = 15,4 graus; 2a em 30,8
+    EXPECT_EQ(mspark_plan(2u, 175000u, 0u, 100, 66667u).count, 2u);   // limite 0 = 18 (padrao do OpenEMS)
+    EXPECT_EQ(mspark_plan(2u, 175000u, 18u, -200, 66667u).count, 0u); // janela negativa
+    EXPECT_EQ(mspark_plan(2u, 175000u, 18u, 100, 0u).count, 0u);      // sem periodo de dente
+    EXPECT_EQ(mspark_plan(0u, 175000u, 18u, 100, 66667u).count, 0u);
+    EXPECT_EQ(mspark_plan(9u, 175000u, 60u, 600, 400000u).count, 3u); // limitado a 3
+
     // Estado.
     EXPECT_EQ(sync_state_from_eng_pos(0u, false), 0u);
     EXPECT_EQ(sync_state_from_eng_pos(0u, true), 3u);

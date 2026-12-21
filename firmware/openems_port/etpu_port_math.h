@@ -119,6 +119,42 @@ constexpr uint16_t cam_edge_x10(int32_t edge_tcr2, int32_t tooth0_tcr2) noexcept
     return static_cast<uint16_t>(tcr2_to_x10(wrap(edge_tcr2 - tooth0_tcr2, kRevTicks)) % 3600);
 }
 
+// ---- multi-spark ---------------------------------------------------------------------------------------------
+// Cada faisca extra do SPARK e OFF (pausa) e depois ON (carga da bobina) a partir da faisca anterior
+// (etpuc_spark.c, SPARK_ScheduleMultiPulse_NoReturn: ertb = erta + off; erta = ertb + on), a mesma ordem do
+// backend do STM32 (ecu_sched.cpp: pausa de 1 grau, depois inter_dwell).
+//   - carga: o inter_dwell do OpenEMS, nunca abaixo de kMsparkMinChargeUs (piso da E83; o do OpenEMS e 2,8 ms
+//     a 12 V e cai com a tensao);
+//   - pausa: 1 grau de virabrequim no periodo de dente atual (dente = 6 graus), como no STM32;
+//   - contagem: a maior ate 3 em que a ultima faisca fica antes de atdc_limit_deg depois do PMS. A janela
+//     comeca na faisca principal (avanco do cilindro, ja com o retardo) e o span e arredondado para cima, como
+//     no STM32 (Y1). Sem periodo de dente, nenhuma extra.
+inline constexpr uint32_t kMsparkMinChargeUs = 3000u;
+struct MsparkPlan {
+    uint8_t count;
+    uint32_t on_tcr1;
+    uint32_t off_tcr1;
+};
+constexpr MsparkPlan mspark_plan(uint8_t count, uint32_t inter_dwell_sched, uint32_t atdc_limit_deg,
+                                 int32_t spark_advance_x10, uint32_t tooth_tcr1) noexcept {
+    if (count == 0u || tooth_tcr1 == 0u) { return {0u, 0u, 0u}; }
+    if (count > 3u) { count = 3u; }
+    uint32_t on = sched_to_tcr1(inter_dwell_sched);
+    if (on < us_to_tcr1(kMsparkMinChargeUs)) { on = us_to_tcr1(kMsparkMinChargeUs); }
+    uint32_t off = tooth_tcr1 / 6u;
+    if (off == 0u) { off = 1u; }
+    const int32_t window_x10 =
+        spark_advance_x10 + static_cast<int32_t>(atdc_limit_deg == 0u ? 18u : atdc_limit_deg) * 10;
+    const uint64_t step = static_cast<uint64_t>(on) + off;
+    uint8_t n = 0u;
+    for (uint8_t k = 1u; k <= count; ++k) {
+        const uint64_t span_x10 = (step * k * 60u + tooth_tcr1 - 1u) / tooth_tcr1;
+        if (static_cast<int64_t>(span_x10) >= window_x10) { break; }
+        n = k;
+    }
+    return {n, on, off};
+}
+
 // ---- estado --------------------------------------------------------------------------------------------------
 // Estado de posicao do eTPU (FS_ETPU_ENG_POS_*) -> valor de ems::drv::SyncState (0 WAIT_GAP, 1 HALF_SYNC,
 // 2 FULL_SYNC, 3 LOSS_OF_SYNC, 4 PRE_FULL_SYNC). SEEK depois de um ERR_STALL ainda nao reconhecido vira

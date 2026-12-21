@@ -520,8 +520,8 @@ Nesta etapa, a lógica de controle do seu projeto STM32 é conectada aos perifé
   - **Não executável:** o `main` do teste (`e83_link_main.c`) sobe só clock, Flash, base de tempo e `EE`. A inicialização e o laço de 2/10/100 ms do `main_stm32.cpp` (965 linhas, com USB/UART/SysTick do STM32) ainda não foram portados.
   - **A RAM medida não inclui** o estado que o `main` portado e o adaptador eTPU vão acrescentar.
 - **Adaptador eTPU do agendador/CKP do OpenEMS (2026-12-21):** `firmware/openems_port/`. Implementa os 69 símbolos do contrato (mais os que o `main` portado vai chamar: `ECU_Hardware_Init`, `ckp_stall_poll`, `ecu_sched_on_stall`, `ckp_set_cmp_ref_half`, `ckp_get_cam_lost_count`). **Compilado e linkado, NÃO executado**; a cola nunca rodou.
-  - **Duas camadas.** `etpu_port_math.h` é pura (conversões, estados, decodificação do came), com teste de host (`test_etpu_port_math.cpp`, 79 casos, x86 e `qemu-ppc` big-endian). `etpu_port.cpp` é a cola que lê e escreve o eTPU pela API AN4907.
-  - **Teste da cola.** `test_etpu_port_glue.cpp`, 74 casos, compila a cola no PC contra falsos da API eTPU, do INTC e do TB (`hostfake/`). Os falsos imitam o que se lê em `etpu_crank.c`/`etpu_cam.c`: o CRANK acumula o erro e o zera; o CAM sobrescreve e zera. Cobre:
+  - **Duas camadas.** `etpu_port_math.h` é pura (conversões, estados, decodificação do came), com teste de host (`test_etpu_port_math.cpp`, 93 casos, x86 e `qemu-ppc` big-endian). `etpu_port.cpp` é a cola que lê e escreve o eTPU pela API AN4907.
+  - **Teste da cola.** `test_etpu_port_glue.cpp`, 79 casos, compila a cola no PC contra falsos da API eTPU, do INTC e do TB (`hostfake/`). Os falsos imitam o que se lê em `etpu_crank.c`/`etpu_cam.c`: o CRANK acumula o erro e o zera; o CAM sobrescreve e zera. Cobre:
     - sincronismo SEEK → HALF → PRE (came com ruído, com polaridade errada e válido, conferindo o `tcr2_adjustment`) → FULL;
     - fase pelo TCR2;
     - FUEL e SPARK reescritos só quando mudam, com corte por cilindro, HSR ocupado, retardo por cilindro e multi-spark;
@@ -542,7 +542,11 @@ Nesta etapa, a lógica de controle do seu projeto STM32 é conectada aos perifé
   - **Diferenças em relação ao backend TIM5:**
     - Sem pré-sincronismo: injeção e centelha só em `FULL_SYNC`, então a partida perde as voltas de wasted spark e de injeção simultânea.
     - Corte por cilindro = `generation_disable` do canal; o pulso em curso termina, como o contrato pede.
-    - Multi-spark: `multi_on_time` recebe o dwell entre centelhas; o limite ATDC é ignorado.
+    - Multi-spark (`mspark_plan`, calculado por cilindro a cada commit):
+      - Carga entre faíscas de **pelo menos 3 ms**, piso da E83 decidido pelo usuário em 2026-12-21. O piso do OpenEMS é 2,8 ms a 12 V e cai com a tensão.
+      - Pausa de 1° no período de dente atual e limite de 18° ATDC a partir da faísca principal (com o retardo do cilindro), com o span arredondado para cima, como no STM32.
+      - A ordem OFF → ON de cada faísca extra foi conferida no microcódigo (`etpuc_spark.c`, `SPARK_ScheduleMultiPulse_NoReturn`).
+      - Com 3 ms e 10° de avanço, cabem 2 extras a 600 rpm, 1 a 1000 rpm e nenhuma a 1500 rpm (o teto do OpenEMS).
     - Prime pulse e teste de saídas são no-op contados. Não reiniciam o chip, porque vêm de comando da UI.
     - Janela do came e skip após silêncio são ignorados (a biblioteca não traz `update_cam_window`).
     - A polaridade do CRANK é fixa no `etpu_init.c`; a do came vale na decodificação.
@@ -557,4 +561,4 @@ Nesta etapa, a lógica de controle do seu projeto STM32 é conectada aos perifé
     - Conferir no motor que o `tcr2_adjustment` põe o PMS do cilindro 0 no TCR2 0.
     - As janelas de KNOCK do `etpu_init.c` estão na ordem de ignição (1, 3, 4, 2), e o `g_cyl_retard_x10` é indexado por cilindro. Quem ligar o knock tem de mapear a janela i para o cilindro certo.
     - Ângulos de saída: FUEL em [0°, 720°), como os 380° do `etpu_init.c`; SPARK em (−360°, 360°].
-  - **Tamanho.** Com o adaptador, o teste de link dá Flash 179.356 B (8%) e RAM 41.840 B (56% dos 72 KB fora a pilha). São 100 mnemônicos, todos do e200z6. Os stubs ficam só com as 62 funções de HAL e as 4 variáveis do `main`.
+  - **Tamanho.** Com o adaptador, o teste de link dá Flash 180.180 B (8%) e RAM 41.912 B (56% dos 72 KB fora a pilha). São 100 mnemônicos, todos do e200z6. Os stubs ficam só com as 62 funções de HAL e as 4 variáveis do `main`.

@@ -25,6 +25,8 @@
  *   - prime pulse e teste de saidas (bancada) sao no-op contados; nao reiniciam o chip, porque vem de comando
  *     da UI;
  *   - corte por cilindro = generation_disable do canal (o pulso em curso termina), como o contrato pede;
+ *   - multi-spark: carga entre faiscas de pelo menos 3 ms (piso da E83, acima do 2,8 ms a 12 V do OpenEMS),
+ *     pausa de 1 grau e limite ATDC como no STM32, calculados por cilindro a cada commit (mspark_plan);
  *   - a janela do came (ckp_set_decoder_config) e o skip apos silencio nao tem equivalente e sao ignorados;
  *   - diagnosticos so do backend de software (fila, osciloscopio, contadores de pino) devolvem zero.
  */
@@ -100,13 +102,16 @@ struct Applied {
     int32_t angle;
     uint32_t time;
     uint8_t multi;
+    uint32_t multi_on;
+    uint32_t multi_off;
 };
 Applied s_fuel_applied[4];
 Applied s_spark_applied[4];
 uint8_t s_inj_inhibit = 0u;
 uint8_t s_ign_inhibit = 0u;
-uint8_t s_mspark_count = 0u;
-uint32_t s_mspark_on_tcr1 = 0u;
+uint8_t s_mspark_count = 0u;           // pedido do OpenEMS (0..3)
+uint32_t s_mspark_inter_dwell = 0u;    // ticks do agendador
+uint32_t s_mspark_atdc_deg = 18u;
 bool s_pw_lock_next = false;
 bool s_pw_locked = false;
 uint32_t s_hsr_busy_count = 0u;
@@ -228,6 +233,7 @@ void apply_outputs(bool force_off) noexcept {
     const uint32_t msr = e83_irq_save();
     refresh();
     const bool on = synced() && !force_off;
+    const uint32_t tooth_tcr1 = g_crank.last_tooth_period_norm;
     e83_irq_restore(msr);
     const int32_t shift = port::output_shift_x10(tooth0_now_x10(), s_sync_x10);
     const uint32_t pw = si::g_inj_pw_main_seq != 0u ? si::g_inj_pw_ticks : si::g_inj_pw_alt_ticks;
@@ -241,7 +247,7 @@ void apply_outputs(bool force_off) noexcept {
         Applied& fa = s_fuel_applied[c];
         if (!fa.valid || fa.allowed != fuel_on || fa.angle != fc.angle_normal_end) {
             fs_etpu_fuel_config(kFuel[c], &fc);  // escreve todos os parametros, sem HSR
-            fa = {true, fuel_on, fc.angle_normal_end, fc.injection_time, 0u};
+            fa = {true, fuel_on, fc.angle_normal_end, fc.injection_time, 0u, 0u, 0u};
         } else if (fa.time != fc.injection_time) {
             if (fs_etpu_fuel_update_injection_time(kFuel[c], &fc) == FS_ETPU_ERROR_NONE) {
                 fa.time = fc.injection_time;
@@ -253,17 +259,23 @@ void apply_outputs(bool force_off) noexcept {
         struct single_spark_config_t ss = single_spark_config[0];
         ss.end_angle = port::spark_end_tcr2(si::g_advance_x10, si::g_cyl_retard_x10[c], shift);
         ss.dwell_time = port::sched_to_tcr1(si::g_dwell_ticks);
-        ss.multi_pulse_count = s_mspark_count;
+        const port::MsparkPlan mp =
+            port::mspark_plan(s_mspark_count, s_mspark_inter_dwell, s_mspark_atdc_deg,
+                              si::g_advance_x10 - si::g_cyl_retard_x10[c], tooth_tcr1);
+        ss.multi_pulse_count = mp.count;
         struct spark_config_t sc = spark_config;
         sc.p_single_spark_config = &ss;
-        if (s_mspark_count != 0u) { sc.multi_on_time = s_mspark_on_tcr1; }
+        if (mp.count != 0u) {
+            sc.multi_on_time = mp.on_tcr1;
+            sc.multi_off_time = mp.off_tcr1;
+        }
         const bool spark_on = on && ((s_ign_inhibit >> c) & 1u) == 0u;
         sc.generation_disable = spark_on ? FS_ETPU_SPARK_GENERATION_ALLOWED : FS_ETPU_SPARK_GENERATION_DISABLED;
         Applied& sa = s_spark_applied[c];
         if (!sa.valid || sa.allowed != spark_on || sa.angle != ss.end_angle || sa.time != ss.dwell_time ||
-            sa.multi != s_mspark_count) {
+            sa.multi != mp.count || sa.multi_on != mp.on_tcr1 || sa.multi_off != mp.off_tcr1) {
             if (fs_etpu_spark_config(kSpark[c], &sc) == FS_ETPU_ERROR_NONE) {
-                sa = {true, spark_on, ss.end_angle, ss.dwell_time, s_mspark_count};
+                sa = {true, spark_on, ss.end_angle, ss.dwell_time, mp.count, mp.on_tcr1, mp.off_tcr1};
             } else {
                 ++s_hsr_busy_count;
             }
@@ -453,10 +465,12 @@ void ecu_sched_set_cyl_retard_x10(const uint16_t retard_x10[4]) {
         si::g_cyl_retard_x10[i] = retard_x10[i] > 300u ? 300 : static_cast<int16_t>(retard_x10[i]);
     }
 }
-// count sparks extras (max 3) e dwell entre eles; o limite ATDC nao tem parametro no SPARK e e ignorado.
-void ecu_sched_set_mspark(uint8_t count, uint32_t inter_dwell_ticks, uint32_t) {
+// Pedido do OpenEMS; a contagem, a carga (>= 3 ms) e a pausa (1 grau) efetivas saem de mspark_plan a cada
+// commit, com o periodo de dente e o avanco do cilindro (o SPARK nao tem parametro de limite ATDC).
+void ecu_sched_set_mspark(uint8_t count, uint32_t inter_dwell_ticks, uint32_t atdc_limit_deg) {
     s_mspark_count = count > 3u ? 3u : count;
-    s_mspark_on_tcr1 = port::sched_to_tcr1(inter_dwell_ticks);
+    s_mspark_inter_dwell = inter_dwell_ticks;
+    s_mspark_atdc_deg = atdc_limit_deg == 0u ? 18u : atdc_limit_deg;
 }
 void ecu_sched_set_inj_inhibit_mask(uint8_t mask) { s_inj_inhibit = static_cast<uint8_t>(mask & 0x0Fu); }
 uint8_t ecu_sched_get_inj_inhibit_mask(void) { return s_inj_inhibit; }
