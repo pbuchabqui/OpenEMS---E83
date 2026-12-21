@@ -46,4 +46,10 @@
 /* Ajusta o FLASH_BIUCR para E83_FSYS_HZ. Chamar DEPOIS de e83_clock_init() ter travado o PLL (para descer o
  * clock, a ordem e a inversa: wait states do reset primeiro). Desliga MSR[EE] durante a troca, porque uma
  * interrupcao executaria da Flash no meio dela, e restaura o estado anterior. */
+#ifdef __cplusplus
+extern "C" {
+#endif
 void e83_flash_biu_init(void);
+#ifdef __cplusplus
+}
+#endif

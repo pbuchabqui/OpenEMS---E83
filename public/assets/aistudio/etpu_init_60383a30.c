@@ -47,6 +47,9 @@ uint32_t *fs_free_param;                       /* 1o parametro livre na SDM (ext
  *    Se mudar o clock (112/132 MHz), mude SYS_FREQ_HZ e confira os limites.
  * ============================================================================ */
 #define SYS_FREQ_HZ           80000000UL
+/* O clock vem do FMPLL (firmware/mpc5565/clock.h): o build reprova se os dois divergirem. */
+#include "clock.h"
+_Static_assert(SYS_FREQ_HZ == (E83_FSYS_HZ), "SYS_FREQ_HZ do eTPU difere de E83_FSYS_HZ do FMPLL (clock.h)");
 #define TCR1_PRESCALER        1UL
 #define TCR1_FREQ_HZ          (SYS_FREQ_HZ / 2UL / TCR1_PRESCALER)
 

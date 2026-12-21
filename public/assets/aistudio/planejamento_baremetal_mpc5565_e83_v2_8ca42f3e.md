@@ -141,13 +141,23 @@ O núcleo **`e200z6`** do MPC5565 executa Book E clássico ou **VLE (Variable Le
     - `E83_FSYS_HZ` tem padrão de 80 MHz; `E83_FMAX_HZ` tem padrão de 82 MHz (grade 80).
     - Os `_Static_assert` aceitam 8, 10, 16 e 20 MHz para 80 MHz e barram 12 MHz (MFD não inteiro), 25 MHz e 4 MHz (fora da faixa).
   - **`PREDIV = 0` sempre**, pela errata `e2181`: com `PREDIV` de 1 a 4 o PLL pode travar sem saída, e só desligando o chip.
+  - **Modo de clock conferido na entrada.** O modo é fixado no reset pelos pinos `PLLCFG`/`RSTCFG`, que na E83 ainda não foram medidos. A rotina lê `MODE`, `PLLSEL` e `PLLREF` no `FMPLL_SYNSR` (bits 24–26) e, se o chip não estiver em *crystal reference*, retorna `E83_CLOCK_ERR_MODE` sem escrever nada.
+    - Em *bypass*, o `MFD` não tem efeito.
+    - Em 1:1, o `MFD` é ignorado mas o `LOCK` sobe, e a rotina daria OK a 2 × Fref.
   - **Sequência** (RM 11.4.3.1):
-    1. Sem modulação de frequência; `LOLRE` e `LOLIRQ` desligados.
+    1. Sem modulação de frequência; `LOLRE`, `LOLIRQ`, `LOCEN` e `LOCRE` desligados.
     2. Grava `PREDIV`/`MFD` finais com `RFD = 1`, o que dá 40 MHz intermediários.
     3. `msync`, depois espera o `LOCK` com limite de voltas.
     4. Grava `RFD = 0` (80 MHz).
-    5. Limpa `LOLF`/`LOCF` (errata `e1111`).
-    6. Liga `LOLRE` + `LOCEN` + `LOCRE`, de modo que perder o travamento ou o cristal reinicia o chip em vez de seguir no modo auto-clock (7,4–17,5 MHz) com o tempo do motor errado.
+    5. Limpa `LOLF` (errata `e1111`) e liga `LOLRE`, como o RM 11.4.2.5 recomenda.
+    6. Liga `LOCEN` (detecção de perda de clock).
+    7. Limpa `LOCF` (bit 29). Com `LOCF = 1`, ligar `LOCRE` causa reset imediato (RM Tabela 11-4).
+    8. Liga `LOCRE` se `E83_CLOCK_LOSS_RESET = 1`, que é o padrão.
+  - **Política de perda de clock: decisão do projeto, ainda não confirmada.**
+    - Com `LOCRE`, um cristal que falha reinicia o chip, e ele só sai do reset quando o cristal voltar e o PLL travar. O motor apaga com as saídas no estado de reset.
+    - Sem `LOCRE` (`E83_CLOCK_LOSS_RESET = 0`), o FMPLL passa para o auto-clock (RM 11.4.2.6.1). A frequência fica indeterminada (7,4–17,5 MHz), e injeção e ignição seguiriam com tempos errados por um fator de 5 a 10. Por isso o padrão é o reset.
+  - **Falha do clock:** a sequência de referência (o `main` do `check.sh`) vai para o `e83_trap` (reset por software) e não liga o eTPU.
+  - **Posições de bit conferidas por compilação:** um teste ad hoc com `_Static_assert` comparou as 22 máscaras de campo com os números de bit das Tabelas 11-4, 11-5 e 13-13 do RM. A primeira versão tinha o `LOCF` no bit 27 (que é o `LOCKS`) e foi corrigida.
   - **Ponte A:** as escritas no FMPLL já saem do reset sem buffer (`PBRIDGE_A_OPACR0`, `0b0100`), como o RM pede.
   - **Errata `e1232`:** só vale acima de 112 MHz; não se aplica a 80 MHz.
   - **`FLASH_BIUCR`** (Tabela 13-14, linha de até 82 MHz), escrito em dois passos:
@@ -158,7 +168,8 @@ O núcleo **`e200z6`** do MPC5565 executa Book E clássico ou **VLE (Variable Le
     - A chamada é indireta (`bctrl`), porque a SRAM está a mais de 32 MB da Flash e o `ld` do alvo Linux não aceita `longcall` num executável estático.
     - As interrupções ficam desligadas (`MSR[EE] = 0`) durante a troca.
     - O `check.sh` exige que o corpo dessa função só tenha `msync`/`isync`/`stw`/`blr`, sem leitura da Flash.
-  - **Coerência com o eTPU:** o `etpu_init.c` assume `SYS_FREQ_HZ = 80 MHz` (TCR1 = 40 MHz). Se `E83_FSYS_HZ` mudar, os dois têm de mudar juntos.
+  - **Coerência com o eTPU:** o `etpu_init.c` inclui o `clock.h` e reprova o build se `SYS_FREQ_HZ` (TCR1 = `SYS_FREQ_HZ` / 2) for diferente de `E83_FSYS_HZ`. O `check.sh` testa que o build reprova com 96 MHz.
+  - **Headers em C++17:** `clock.h` e `flash_biu.h` têm `extern "C"` e usam `static_assert` em C++. O `check.sh` compila os dois com `g++-13 -std=c++17` e confere que o símbolo não sai mutilado.
 
 ### 2.5 Configuração de Pads (SIU — System Integration Unit)
 * Após o reset, os pinos do MPC5565 iniciam em alta impedância ou GPIO. Antes de ativar qualquer periférico, configure os registradores **`SIU_PCR[n]`** (função primária/alternativa `PA`, direção `OBE`/`IBE`, *slew rate* e *pull-up/down*) para os pinos de `eTPU_A`, `eMIOS`, `DSPI` e `FlexCAN`.

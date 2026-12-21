@@ -12,7 +12,8 @@
 #      avisos (fora o #warning de pinagem provisoria), linka sem indefinidos, etpu_code = 9172 B (imagem eTPU1;
 #      a do eTPU2 reprova) e passa pelas mesmas auditorias 4 e 5;
 #   7. HAL clock.c/flash_biu.c: o clock.h aceita os cristais validos e barra os invalidos; a escrita do
-#      FLASH_BIUCR fica na SRAM, e chamada por bctrl e nao le memoria.
+#      FLASH_BIUCR fica na SRAM, e chamada por bctrl e nao le memoria; etpu_init.c reprova clock diferente
+#      de 80 MHz; os headers compilam em C++17 com extern "C".
 # Requer powerpc-linux-gnu-gcc-13 (ou CC_PPC). Sem ele, FALHA (um verde sem verificar nada nao vale).
 set -u
 cd "$(dirname "$0")"
@@ -138,14 +139,17 @@ cat > "$E/main_etpu.c" <<'EOF2'
 #include "flash_biu.h"
 int32_t e83_etpu_init(void);
 void e83_etpu_start(void);
+void e83_trap(void) __attribute__((noreturn));
 volatile int32_t e83_clock_err;
 volatile int32_t e83_etpu_err;
 int main(void)
 {
+    /* Sequencia de referencia: sem clock certo nao ha eTPU (tempos errados); o trap reinicia o chip. */
     e83_clock_err = e83_clock_init();
-    if (e83_clock_err == E83_CLOCK_OK) {
-        e83_flash_biu_init();
+    if (e83_clock_err != E83_CLOCK_OK) {
+        e83_trap();
     }
+    e83_flash_biu_init();
     e83_etpu_err = e83_etpu_init();
     if (e83_etpu_err == 0) {
         e83_etpu_start();
@@ -173,6 +177,20 @@ for x in 12000000 25000000 4000000; do
     "$CC" $ARCH -std=c99 -I. -DE83_XTAL_HZ=$x -c clock.c -o "$E/clock_$x.o" 2>/dev/null && bad "clock.c aceitou cristal invalido $x Hz"
 done
 "$CC" $ARCH -std=c99 -I. -c clock.c -o "$E/clock_none.o" 2>/dev/null && bad "clock.c compilou sem E83_XTAL_HZ"
+# etpu_init.c (SYS_FREQ_HZ = 80 MHz) tem de reprovar se o FMPLL for configurado para outro clock.
+"$CC" $CFL -DE83_FSYS_HZ=96000000u -DE83_FMAX_HZ=114000000u -c "$E/etpu_init.c" -o "$E/etpu_init_96.o" 2> "$E/etpu_96.err" \
+    && bad "etpu_init.c aceitou E83_FSYS_HZ diferente de SYS_FREQ_HZ"
+grep -q 'SYS_FREQ_HZ do eTPU difere' "$E/etpu_96.err" || bad "etpu_init.c: o assert de SYS_FREQ_HZ nao disparou"
+# Os headers servem ao codigo C++17 do OpenEMS (extern "C", static_assert).
+CXX="${CXX_PPC:-powerpc-linux-gnu-g++-13}"
+if command -v "$CXX" > /dev/null; then
+    printf '#include "clock.h"\n#include "flash_biu.h"\nint f() { e83_flash_biu_init(); return e83_clock_init(); }\n' > "$E/hdr.cpp"
+    "$CXX" $ARCH -std=c++17 -Wall -Wextra -Werror -I. -DE83_XTAL_HZ=$XTAL_CHECK -c "$E/hdr.cpp" -o "$E/hdr.o" \
+        || bad "clock.h/flash_biu.h nao compilam em C++17"
+    "$NM" "$E/hdr.o" | grep -q ' U e83_clock_init$' || bad "clock.h sem extern \"C\" (nome C++ mutilado)"
+else
+    bad "$CXX nao encontrado: headers nao testados em C++"
+fi
 for n in etpu_util etpu_crank etpu_cam etpu_fuel etpu_spark etpu_knock etpu_init main_etpu; do
     # -Wno-error=cpp: o #warning de pinagem provisoria do etpu_init.c (E83_PINOUT_CONFIRMADO) avisa, nao reprova.
     "$CC" $CFL -c "$E/$n.c" -o "$E/$n.o" 2> "$E/$n.err" || { bad "$n.c nao compila: $(grep -m1 error "$E/$n.err")"; continue; }
