@@ -17,8 +17,11 @@
 //     STM32), cs_prof_init (DWT do Cortex-M), NVIC (o IRQ do CRANK e instalado no ECU_Hardware_Init), SD e
 //     datalog (a E83 nao tem cartao).
 //   - ECU_Hardware_Init so com o clock bom: ele da partida no eTPU, que mede tempo no TCR1.
-//   - Watchdog: iwdg_kick e um gancho vazio ate o driver do watchdog da E83 existir; a condicao de kick pelo
-//     slot do ETB (g_etb_alive_ms) fica como no original. O estreitamento do IWDG para 0,8 s saiu.
+//   - Watchdog: o do nucleo e200z6 (mpc5565/watchdog.h) no lugar do IWDG. Liga logo depois do e83_timebase_init
+//     com reset entre 6,7 e 10 s (o STM32 usa 10 s no boot) e estreita antes do laco para 0,84-1,26 s (o STM32
+//     usa 0,8 s). iwdg_kick() chama e83_wdt_kick(); a condicao de kick pelo slot do ETB (g_etb_alive_ms) fica
+//     como no original. Kick nunca no tick (e83_tick_hook): o link_openems.sh confere.
+//   - Causa do ultimo reset (SIU_RSR + TSR[WRS]) capturada no inicio, em e83_last_reset (sysinfo.h).
 //   - Transporte: UART pela HAL generica (hal/uart.h, stub ate o driver do eSCI) e tuning pelo CAN
 //     (EMS_TUNING_CAN=1 no build); sem USB.
 // =============================================================================
@@ -78,7 +81,9 @@ extern "C" {
 #include "clock.h"
 #include "flash_biu.h"
 #include "intc.h"
+#include "sysinfo.h"
 #include "timebase.h"
+#include "watchdog.h"
 }
 
 // =============================================================================
@@ -130,9 +135,8 @@ static bool g_clock_ok = false;  // E83: resultado do e83_clock_init (system_clo
 
 // E83: o FMPLL travou em 80 MHz. Sem lock o chip segue no clock do reset (ver o cabecalho).
 bool system_clock_ok(void) noexcept { return g_clock_ok; }
-// E83: gancho do watchdog. [PENDENTE] driver do watchdog do MPC5565 (conferir no RM qual existe: o do nucleo,
-// TCR[WP]/TSR[WIS], ou outro). Ate la nada e alimentado e nada reinicia por falta de kick.
-void iwdg_kick(void) noexcept {}
+// E83: watchdog do nucleo e200z6 (o MPC5565 nao tem outro). Ver mpc5565/watchdog.h.
+void iwdg_kick(void) noexcept { e83_wdt_kick(); }
 
 // =============================================================================
 // Utilitarios
@@ -209,6 +213,9 @@ extern "C" void e83_tick_hook(void) { ::ecu_sched_watchdog_poll(); }
 // =============================================================================
 
 static void openems_init() noexcept {
+    // E83: causa do ultimo reset, antes de qualquer coisa mexer no TSR.
+    e83_reset_cause_capture();
+
     // 1) E83: FMPLL a 80 MHz e wait states da Flash para 80 MHz (no lugar do system_stm32_init).
     g_clock_ok = e83_clock_init() == E83_CLOCK_OK;
     if (g_clock_ok) { e83_flash_biu_init(); }
@@ -222,6 +229,9 @@ static void openems_init() noexcept {
 
     // 1b) E83: tick de 1 ms e IRQs globais (no lugar do SysTick + "cpsie i").
     e83_timebase_init();
+    // E83: watchdog com a janela longa do boot (no lugar do IWDG de 10 s do system_stm32_init). Sem o FMPLL o TB
+    // conta no clock do reset e a janela so fica mais longa.
+    e83_wdt_start(E83_WDT_N_BOOT);
     e83_irq_enable();
 
     // E83: 1c) LED, 1d) USB CDC e 1e) espera de 300 ms pela enumeracao USB: nao existem na E83.
@@ -330,7 +340,8 @@ int main() {
     uint32_t g_t_etb_ms = g_t2ms_;
     uint32_t g_t_comms_ms = g_t2ms_;
 
-    // E83: o estreitamento do IWDG para 0,8 s saiu (sem driver de watchdog ainda).
+    // E83: estreita o watchdog para a marcha (reset entre 0,84 e 1,26 s; o STM32 estreita o IWDG para 0,8 s).
+    e83_wdt_set_period(E83_WDT_N_RUN);
 
     uint32_t g_etb_alive_ms = g_t2ms_;  // ultimo instante em que o slot do ETB rodou (ou estava em teste)
 

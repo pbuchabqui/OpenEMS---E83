@@ -163,6 +163,8 @@ cat > "$E/main_etpu.c" <<'EOF2'
 #include "flash_biu.h"
 #include "intc.h"
 #include "timebase.h"
+#include "watchdog.h"
+#include "sysinfo.h"
 int32_t e83_etpu_init(void);
 void e83_etpu_start(void);
 void e83_trap(void) __attribute__((noreturn));
@@ -179,7 +181,9 @@ int main(void)
     }
     e83_flash_biu_init();
     /* Com o clock final: base de tempo, handlers do INTC e so entao MSR[EE] (o crt0 sai com EE = 0). */
+    e83_reset_cause_capture();
     e83_timebase_init();
+    e83_wdt_start(E83_WDT_N_BOOT);
     if (e83_intc_install(0u, sw0_isr, 1u) != E83_INTC_OK) {
         e83_trap();
     }
@@ -189,10 +193,12 @@ int main(void)
     }
     e83_irq_enable();
     e83_intc_sw_raise(0u);
+    e83_wdt_set_period(E83_WDT_N_RUN);
     for (;;) {
+        e83_wdt_kick();
         uint32_t t0 = micros();
         e83_delay_us(100u);
-        (void)(micros() - t0 + millis() + e83_ticks());
+        (void)(micros() - t0 + millis() + e83_ticks() + chip_idcode() + e83_last_reset.rsr);
     }
 }
 EOF2
@@ -204,7 +210,7 @@ objs="$OUT/crt0.o"
 "$CC" $ARCH -std=c99 -Wall -Wextra -Werror -fno-builtin -fno-tree-loop-distribute-patterns -c rt.c -o "$E/rt.o" \
     || bad "rt.c nao compila"
 objs="$objs $E/rt.o"
-for n in clock flash_biu intc timebase; do
+for n in clock flash_biu intc timebase watchdog sysinfo; do
     "$CC" $ARCH -std=c99 -Wall -Wextra -Werror -I. -DE83_XTAL_HZ=$XTAL_CHECK -c $n.c -o "$E/$n.o" || bad "$n.c nao compila"
     objs="$objs $E/$n.o"
 done

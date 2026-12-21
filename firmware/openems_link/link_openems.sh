@@ -62,7 +62,7 @@ echo "link-openems: OpenEMS $COMMIT: $n fontes de engine/drv/app compilados (bac
 # E83: crt0, runtime, HAL e eTPU (mesmos fontes do check.sh).
 "$CC" $ARCH -Wa,-mregnames -x assembler-with-cpp -I"$MPC" -c "$MPC/crt0.S" -o "$OUT/obj/crt0.o" || bad "crt0.S"
 "$CC" $ARCH -std=c99 -Wall -Wextra -Werror -fno-builtin -fno-tree-loop-distribute-patterns -c "$MPC/rt.c" -o "$OUT/obj/rt.o" || bad "rt.c"
-for n in clock flash_biu intc timebase; do "$CC" $CFL -c "$MPC/$n.c" -o "$OUT/obj/$n.o" || bad "$n.c"; done
+for n in clock flash_biu intc timebase watchdog sysinfo; do "$CC" $CFL -c "$MPC/$n.c" -o "$OUT/obj/$n.o" || bad "$n.c"; done
 E="$OUT/etpu"; mkdir -p "$E"
 cp ../etpu/lib/*.c ../etpu/lib/*.h ../etpu/e83/etpu_init.c ../etpu/e83/*.h "$E/"
 for n in etpu_util etpu_crank etpu_cam etpu_fuel etpu_spark etpu_knock etpu_init; do
@@ -104,6 +104,7 @@ grep -qi 'stm32h562' "$MAIN" && bad "main_e83.cpp menciona stm32h562"
 "$CC" $ARCH -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none -Wl,--orphan-handling=error \
     -T "$MPC/mpc5565_e83.ld" -Wl,--no-undefined -Wl,-Map,"$OUT/e83_openems.map" \
     "$OUT/obj/crt0.o" "$OUT/obj/rt.o" "$OUT/obj/clock.o" "$OUT/obj/flash_biu.o" "$OUT/obj/intc.o" "$OUT/obj/timebase.o" \
+    "$OUT/obj/watchdog.o" "$OUT/obj/sysinfo.o" \
     "$E"/etpu_*.o "$OUT/obj/main.o" "$OUT/obj/etpu_port.o" "$OUT/obj/stubs.o" $objs -lgcc -o "$OUT/e83_openems.elf" 2> "$OUT/link.err" \
     || { bad "link: $(grep -m5 -E 'error|undefined|ASSERT|orphan|overflow' "$OUT/link.err" | tr '\n' ' ')"; exit 1; }
 
@@ -126,6 +127,15 @@ for s in $("$OBJDUMP" -d -M raw --no-show-raw-insn "$OUT/e83_openems.elf" \
                                    split(a[2], o, ","); print (a[1] == "mtspr") ? o[1] : o[2] }' | sort -un); do
     case " $ok_spr " in *" $s "*) ;; *) bad "SPR $s nao esta na lista conferida do e200z6" ;; esac
 done
+
+# Watchdog: o tick (e83_tick_isr/e83_tick_hook) roda com o laco travado; se ele alcancar o kick, o watchdog nao
+# pega o travamento (mpc5565/watchdog.h). Confere as chamadas diretas dos dois e do ecu_sched_watchdog_poll.
+for f in e83_tick_isr e83_tick_hook ecu_sched_watchdog_poll; do
+    body=$("$OBJDUMP" -d --no-show-raw-insn "$OUT/e83_openems.elf" | awk -v f="<$f>:" '$2 == f { p = 1; next } p && /^$/ { exit } p')
+    [ -n "$body" ] || bad "funcao $f nao achada no ELF"
+    echo "$body" | grep -Eq '<(e83_wdt_kick|iwdg_kick|_Z9iwdg_kickv)>' && bad "$f chama o kick do watchdog (o tick nao pode alimentar)"
+done
+c=$("$NM" "$OUT/e83_openems.elf" | awk '$3 == "chip_idcode" { print $2 }'); [ "$c" = T ] || bad "chip_idcode nao e o do sysinfo.c (tipo $c)"
 
 # Tamanhos: Flash = secoes carregadas da Flash (imagem da .data inclusa); RAM = .data + .bss contra 80 KB - pilha.
 sz() { "$OBJDUMP" -h "$OUT/e83_openems.elf" | awk -v s="$1" '$2 == s { print $3 }'; }

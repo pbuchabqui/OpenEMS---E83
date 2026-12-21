@@ -582,10 +582,22 @@ Nesta etapa, a lógica de controle do seu projeto STM32 é conectada aos perifé
     - `e83_timebase_init` + `e83_irq_enable` no lugar do SysTick e do `cpsie i`.
     - `e83_tick_hook` (1 ms, `MSR[EE] = 0`) chama `ecu_sched_watchdog_poll`, como o `ecu_sched_systick_hook` do STM32.
     - Removidos por não existirem na E83: LED, USB CDC e a espera de 300 ms, `tim5_ic_init`, `out_oc_hw_init`, `nvm_boot_first_op` (errata do STM32), `cs_prof_init`, NVIC, SD e datalog.
-    - `iwdg_kick` é um gancho vazio; a condição de kick pelo slot do ETB ficou como no original. [PENDENTE] driver do watchdog do MPC5565 (conferir no RM qual existe).
+    - `iwdg_kick` chama `e83_wdt_kick` (ver "Watchdog do núcleo e identificação do chip" abaixo); a condição de kick pelo slot do ETB ficou como no original.
     - Transporte: UART pela HAL genérica (`hal/uart.h`, stub até o driver do eSCI) e tuning pelo CAN (`EMS_TUNING_CAN=1`).
   - **No adaptador:** `ecu_sched_set_inj_pw_ticks`, `ecu_sched_set_presync_inj_auto` (guardado; o eTPU não tem pré-sincronismo), `ecu_sched_dwell_watchdog` (vazio: o eTPU limita o dwell), `ecu_sched_inj_watchdog` (retaguarda do prime) e os contadores `g_late_event_count`, `g_calibration_clamp_count` e `g_cycle_schedule_drop_count` (zero).
   - **No `main`:** `system_clock_ok` (real: resultado do `e83_clock_init`), `iwdg_kick`, `g_flash_write_faults` e `g_dbg_rev_limit_*`.
-  - **Stubs:** 76 funções de HAL (eram 62): entraram UART (7), `adc_idle_poll`, NVM adaptativa (3), `flex_fuel_init`, `ac_request_init`/`ac_request_poll` e `etb_driver_pins_safe_early`; saiu `system_clock_ok`.
+  - **Stubs:** 75 funções de HAL (eram 62): entraram UART (7), `adc_idle_poll`, NVM adaptativa (3), `flex_fuel_init`, `ac_request_init`/`ac_request_poll` e `etb_driver_pins_safe_early`; saíram `system_clock_ok` e `chip_idcode` (agora no `sysinfo.c`).
   - **Guarda:** o `link_openems.sh` reprova se o `main_e83.cpp` mencionar `stm32h562` (headers de registrador do STM32 compilariam sem `TARGET_STM32H562`). O `.init_array` continua vazio; o `crt0.S` já o percorre.
-  - **Tamanho:** Flash 186.740 B (8%), RAM 42.496 B (57% dos 72 KB fora a pilha).
+  - **Tamanho:** Flash 187.028 B (8%), RAM 42.504 B (57% dos 72 KB fora a pilha).
+- **Watchdog do núcleo e identificação do chip** (item 14, parte 1; compilado e linkado, **não executado no chip**):
+  - **Qual watchdog:** o MPC5565 só tem o do núcleo e200z6 (TCR/TSR, CORE 2.9.1–2.9.2). Com `TCR[WRC] = 0b10`, o terceiro estouro sem kick reinicia o chip e liga `SIU_RSR[WDRS]` (RM 4.4.2.3.5). O RCHW continua `0x005A` (`WTE = 0`): quem liga é o `main`, não o BAM.
+  - **`firmware/mpc5565/watchdog.{h,c}`:** `e83_wdt_start(N)`, `e83_wdt_set_period(N)` e `e83_wdt_kick()` (TSR ← ENW|WIS). O TCR é lido e regravado com `MSR[EE]` desligado (DIE/ARE do tick ficam), `WIE = 0` (sem IVOR12) e kick antes e depois de trocar o bit observado. Os `_Static_assert` conferem os campos contra a Fig. 2-24/2-25 e os períodos contra a Tabela 2-16.
+  - **Janelas:** o reset vem entre 2P e 3P depois do último kick (P = 2^(64−N) ciclos do TB). No boot, N = 36: reset entre 6,7 e 10,1 s, contra os 10 s do IWDG do STM32. Antes do laço, N = 39: reset entre 0,84 e 1,26 s, contra os 0,8 s. Sem o FMPLL o TB conta no clock do reset e as janelas só ficam mais longas.
+  - **`main_e83.cpp`:** `e83_reset_cause_capture()` primeiro; `e83_wdt_start(E83_WDT_N_BOOT)` logo depois do `e83_timebase_init()`; `e83_wdt_set_period(E83_WDT_N_RUN)` no ponto onde o STM32 estreita o IWDG.
+  - **`firmware/mpc5565/sysinfo.{h,c}`:** `chip_idcode()` devolve o `SIU_MIDR` cru (`0xC3F9_0004`): PARTNUM `0x5565` nos bits 31:16 e a revisão da máscara nos bits 7:0. No STM32 o comando `'i'` manda o `DBGMCU_IDCODE`, com REV_ID nos bits 31:16; uma ferramenta que decodifique REV_ID lê errado na E83. `e83_last_reset` guarda `SIU_RSR` e `TSR[WRS]`, que separa watchdog (`0b10`) de reset do depurador (`WDRS` com `WRS = 0`). Ainda não há comando de protocolo para ler a causa.
+  - **Guarda:** o `link_openems.sh` reprova se `e83_tick_isr`, `e83_tick_hook` ou `ecu_sched_watchdog_poll` chamarem o kick (o tick roda com o laço travado), e se `chip_idcode` não vier do `sysinfo.c`. Teste de mutação: um `iwdg_kick()` no `e83_tick_hook` reprova o link.
+  - **Bancada:**
+    - uma parada no JTAG não congela o TB (a menos que `DBCR0[FT]` esteja ligado): a placa reinicia parada no depurador;
+    - um stub que caia em `e83_trap` já reinicia por software; um laço travado passa a reiniciar pelo watchdog;
+    - o apagamento de um setor da Flash pode passar de 0,84 s: a NVM tem de dar kick durante o apagamento ou apagar na janela longa do boot.
+  - **Pendente:** o watchdog externo do SBC da placa (pulso por GPIO ou SPI, Fase 1.3) continua dependendo da matriz de pinos.

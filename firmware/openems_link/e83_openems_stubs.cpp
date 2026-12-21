@@ -40,7 +40,6 @@ extern "C" [[noreturn]] void e83_trap(void);
 
 /* ---- 1. HAL do chip ---------------------------------------------------------------------------------------- */
 extern "C" {
-uint32_t chip_idcode(void) noexcept E83_STUB
 uint32_t icache_hits(void) noexcept E83_STUB
 uint32_t icache_misses(void) noexcept E83_STUB
 bool icache_is_enabled(void) noexcept E83_STUB
