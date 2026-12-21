@@ -395,8 +395,12 @@ Nesta etapa, a lógica de controle do seu projeto STM32 é conectada aos perifé
 ---
 
 ## Artefatos Base Gerados na Pasta de Trabalho
-* `linker.ld`: Mapa de memória oficial (2 MB Flash + **80 KB SRAM** + RCHW + `.dma_buffers`).
-* `crt0.s`: *startup* **Book E** (`RCHW = 0x005A`; o texto original dizia VLE, `0x015A0000`). Mantém a TLB do BAM (SRAM já *cache-inhibited*), faz a limpeza ECC dos **80 KB** com `stmw r0` (640 × 128 B), monta `IVPR`/`IVOR0–15,32–34` e inicializa o FMPLL.
+* `firmware/mpc5565/mpc5565_e83.ld`: mapa de memória (2 MB de Flash, **80 KB de SRAM**, RCHW). *(O texto original chamava o arquivo de `linker.ld` e pedia `.dma_buffers`; ver a revisão abaixo.)*
+* `firmware/mpc5565/crt0.S`: *startup* **Book E** (`RCHW = 0x005A`; o texto original dizia VLE, `0x015A0000`).
+  - Mantém a TLB do BAM, com a SRAM já *cache-inhibited*.
+  - Faz a limpeza ECC dos **80 KB** com `stmw r0` (640 × 128 B).
+  - Monta o `IVPR` e os IVOR0–8, 10–15 e 32–34.
+  - **Não** inicializa o FMPLL: ele fica para a HAL, porque depende do cristal.
 * `etpu_init.c`: Inicialização completa do `eTPU_A` (1ª geração, limite **12 KB SCM**) com `CRANK`, `CAM`, `FUEL`, `SPARK` e `KNOCK` @ 50 kHz.
 
 **Revisão (estado real em 2026-12-20):**
@@ -407,9 +411,16 @@ Nesta etapa, a lógica de controle do seu projeto STM32 é conectada aos perifé
   - **INTC:** modo vetor por software, 232 vetores, tabela alinhada em 2 KB.
   - **MCSR:** limpo sem nunca gravar 1 num bit. O e200z6RM Rev. 0 dá o registrador como R/W, sem *write-1-to-clear*.
   - **Mapa:** Flash 2 MB − 64 B, SRAM 80 KB, pilha de 8 KB no topo (`0x4001_4000`).
+  - **Trap:** exceção sem *handler*, ou fonte do INTC sem ISR, faz **reset de sistema por software** (`SIU_SRCR[SSR]`, `0xC3F9_0010` bit 0, RM Tabela 4-3; `CRE` fica em 1). Com `WTE = 0` não há *watchdog* para tirar o chip de um laço, e um eTPU já configurado continuaria disparando. Para depurar por JTAG, monte com `-DE83_TRAP_HANG`, que mantém o laço.
   - **Fica para a HAL em C:** FMPLL (depende do cristal), `FLASH_BIUCR` (rotina na SRAM) e cache.
-  - **Verificação (`check.sh`), só estática:** monta e linka com um `main` de teste. Confere o RCHW e o vetor de reset, os vetores dentro dos 64 KB do `IVPR` e a tabela do INTC. Confere também os mnemônicos contra a Tabela 3-9 do e200z6 (`e200z6_mnemonics.txt`) e os SPRs contra a lista conferida.
-  - **Teste negativo:** a verificação reprova RCHW `0x085A`, IVOR35, IVOR9, `lwsync` (`0x7C2004AC`) e tabela do INTC desalinhada.
+  - **Cabe na RAM (medido em 2026-12-20):** pelo `mpc5674-check` do OpenEMS, `engine`/`drv`/`app` somam **39.875 B** de `.data`+`.bss`. Somando o *backend* TIM5 que o eTPU substitui (2.290 B), dá cerca de 42 KB dos **72 KB** disponíveis (80 KB menos 8 KB de pilha). Falta somar o `main` e a HAL do E83. A Flash usada é de cerca de 195 KB dos 2 MB.
+  - **Verificação (`check.sh`), só estática:** monta e linka com um `main` de teste que tem `.data`, `.bss`, `.rodata` e um construtor, com `--orphan-handling=error`. Confere:
+    - o RCHW e o vetor de reset;
+    - os vetores dentro dos 64 KB do `IVPR` e a tabela do INTC;
+    - a posição das seções e que `_sidata` é a LMA da `.data`;
+    - os mnemônicos contra a Tabela 3-9 do e200z6 (`e200z6_mnemonics.txt`) e os SPRs contra a lista conferida.
+  - **Teste negativo:** a verificação reprova RCHW `0x085A`, IVOR35, IVOR9, `lwsync` (`0x7C2004AC`), tabela do INTC desalinhada e `_sidata` errado.
+  - **Limite:** um erro de lógica nos laços de cópia ou de zeragem passa na verificação estática. Isso só aparece executando no chip ou num simulador de sistema.
   - **Não executado no chip.**
 - O texto original de `linker.ld` acima pedia uma seção `.dma_buffers`. Ela não foi criada: a SRAM inteira já é *cache-inhibited* na TLB do BAM, então qualquer buffer em `.bss` serve ao eDMA.
 - O ponto de partida natural é `linker/mpc5674f.ld` e `src/hal/mpc5674/boot.S`, do OpenEMS (porting GPEC2A, Book E). Eles já fazem RCHW, ECC da SRAM e cópia da `.data` sem reescrever a TLB do BAM.

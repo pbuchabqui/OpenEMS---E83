@@ -194,13 +194,12 @@ _start:
     mtmsr   r3
     isync
     bl      main
-9:  b       9b                      /* main nao retorna; sem watchdog ligado (WTE = 0), fica aqui */
+    b       e83_trap                /* main nao retorna; se voltar, reset por software */
     .size   _start, . - _start
 
 /* ---------------------------------------------------------------------------------------------------------
- * Vetores. 16 bytes por entrada (IVORn em multiplos de 16). Todos, menos a externa, caem num laco.
- * ATENCAO: com WTE = 0 nao ha watchdog do nucleo; quem tira o chip do laco e o SBC externo da E83 (Fase 1.3
- * do plano), se ele estiver ativo. A externa trata o INTC em modo vetor por software: le o IACKR, chama o
+ * Vetores. 16 bytes por entrada (IVORn em multiplos de 16). Todos, menos a externa, vao para e83_trap
+ * (reset por software; ver abaixo). A externa trata o INTC em modo vetor por software: le o IACKR, chama o
  * handler da tabela, msync, escreve o EOIR. Sem aninhamento (o hardware limpa MSR[EE] na entrada).
  * ------------------------------------------------------------------------------------------------------ */
     .section .vectors, "ax"
@@ -237,10 +236,23 @@ e83_vec_external:
     .globl  e83_vectors_end
 e83_vectors_end:
 
+/* Trap: excecao sem handler ou fonte do INTC sem ISR. Com WTE = 0 nao ha watchdog do nucleo para tirar o chip
+ * de um laco, e um eTPU ja em andamento continuaria disparando com os ultimos parametros. Por isso o padrao e
+ * reset de sistema por software (SIU_SRCR[SSR]), que devolve todas as saidas ao estado de reset. Para depurar
+ * com JTAG (parar no trap e ler SRR0/SRR1/ESR/MCSR), monte com -DE83_TRAP_HANG. */
     .section .text.trap, "ax"
     .globl  e83_trap
 e83_trap:
+#ifdef E83_TRAP_HANG
     b       e83_trap
+#else
+    lis     r3, SIU_BASE_H
+    lis     r4, SIU_SRCR_SSR_H
+    ori     r4, r4, SIU_SRCR_CRE_L
+    stw     r4, SIU_SRCR_OFF(r3)
+    msync
+1:  b       1b                      /* o reset chega em poucos ciclos */
+#endif
 
 /* Frame de 80 B: r0, r3-r12, cr, lr, ctr, xer, srr0, srr1 (SysV: r3-r12 volateis). Sem SPE no build
  * (-msoft-float, MSR[SPE] = 0), entao a metade alta dos GPRs nao precisa ser salva. */

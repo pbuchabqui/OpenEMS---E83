@@ -1,9 +1,11 @@
 #!/bin/bash
 # Verificacao estatica do crt0.S + mpc5565_e83.ld (MPC5565, GM ACDelco E83). NAO prova nada no chip.
-# Monta o crt0, linka com um main de teste (laco vazio), e confere:
+# Monta o crt0 (e a variante -DE83_TRAP_HANG), linka com um main de teste que tem .data, .bss, .rodata e um
+# construtor, com --orphan-handling=error, e confere:
 #   1. RCHW em 0x0 = 0x005A, vetor de reset em 0x4 = _start;
 #   2. vetores nos mesmos 64 KB do IVPR, cada um em multiplo de 16; tabela do INTC com 232 entradas, 2 KB;
-#   3. nenhum simbolo indefinido; Flash/RAM dentro dos limites (os ASSERT do linker);
+#   3. nenhum simbolo indefinido; Flash/RAM dentro dos limites (os ASSERT do linker); .data/.bss/.rodata/
+#      .init_array no lugar, _sidata = LMA da .data, imagem dentro da Flash;
 #   4. todo mnemonico emitido (objdump -M raw) esta na Tabela 3-9 do e200z6 (e200z6_mnemonics.txt);
 #   5. nenhum mtspr/mfspr para SPR fora da lista do e200z6 usada pelo crt0.
 # Requer powerpc-linux-gnu-gcc-13 (ou CC_PPC). Sem ele, FALHA (um verde sem verificar nada nao vale).
@@ -19,12 +21,23 @@ ARCH="-mcpu=8548 -msoft-float -msdata=none -ffreestanding -fno-pic -O2 -g0"
 fail=0
 bad() { echo "check: FALHA: $*"; fail=1; }
 
+# main de teste com .data, .bss, .rodata e um construtor, para que o linker posicione as quatro secoes que o
+# crt0 copia, zera ou percorre (com tudo vazio, um erro nelas passaria despercebido).
 cat > "$OUT/main_test.c" <<'EOF'
-int main(void) { for (;;) { } }
+volatile unsigned int t_data[4] = { 1u, 2u, 3u, 4u };
+volatile unsigned int t_bss[16];
+const unsigned int t_rodata[8] = { 9u, 8u, 7u, 6u, 5u, 4u, 3u, 2u };
+static void __attribute__((constructor)) t_ctor(void) { t_bss[0] = t_rodata[0]; }
+int main(void) { for (;;) { t_bss[1] = t_data[0] + t_rodata[1]; } }
 EOF
 "$CC" $ARCH -Wa,-mregnames -x assembler-with-cpp -I. -c crt0.S -o "$OUT/crt0.o" || exit 1
+"$CC" $ARCH -Wa,-mregnames -x assembler-with-cpp -I. -DE83_TRAP_HANG -c crt0.S -o "$OUT/crt0_hang.o" \
+    || { echo "check: FALHA ao montar com -DE83_TRAP_HANG"; exit 1; }
 "$CC" $ARCH -Wall -Wextra -Werror -c "$OUT/main_test.c" -o "$OUT/main_test.o" || exit 1
-"$CC" $ARCH -nostdlib -nostartfiles -static -Wl,--build-id=none -T mpc5565_e83.ld -Wl,--no-undefined -Wl,-Map,"$OUT/e83.map" \
+# --orphan-handling=error: qualquer secao que o script nao posicione (.got, .got2, .dynamic de um GCC com PIE
+# por padrao, por exemplo) reprova o link.
+"$CC" $ARCH -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none -Wl,--orphan-handling=error \
+    -T mpc5565_e83.ld -Wl,--no-undefined -Wl,-Map,"$OUT/e83.map" \
     "$OUT/crt0.o" "$OUT/main_test.o" -o "$OUT/e83.elf" || { echo "check: FALHA no link"; exit 1; }
 
 sym() { "$NM" "$OUT/e83.elf" | awk -v s="$1" '$3 == s { print $1 }'; }
@@ -51,6 +64,19 @@ tsz=$("$OBJDUMP" -h "$OUT/e83.elf" | awk '$2 == ".isr_table" { print $3 }')
 
 # 3. Simbolos indefinidos (o --no-undefined ja barra; confere de novo)
 u=$("$NM" -u "$OUT/e83.elf"); [ -z "$u" ] || bad "indefinidos: $u"
+
+# 3b. Secoes que o crt0 copia/zera/percorre: presentes, no lugar certo, e a imagem da .data dentro da Flash.
+sec() { "$OBJDUMP" -h "$OUT/e83.elf" | awk -v s="$1" -v f="$2" '$2 == s { print $f }'; }
+for s in .data .bss .rodata .init_array; do
+    [ -n "$(sec $s 3)" ] && [ $((16#$(sec $s 3))) -gt 0 ] || bad "secao $s vazia ou ausente no ELF de teste"
+done
+[ $((16#$(sec .data 4))) -eq $((16#40000000)) ] || bad ".data nao comeca em 0x4000_0000"
+dlma=$((16#$(sec .data 5))); dsz=$((16#$(sec .data 3)))
+[ "$dlma" -eq $((16#$(sym _sidata))) ] || bad "_sidata difere da LMA da .data"
+[ "$dlma" -ge $((16#$(sec .init_array 4) + 16#$(sec .init_array 3))) ] || bad "LMA da .data sobrepoe a .init_array"
+[ $((dlma + dsz)) -le $((2 * 1024 * 1024 - 64)) ] || bad "imagem da .data passa do fim da Flash"
+[ $((16#$(sec .bss 4))) -eq $((16#$(sym _sbss))) ] || bad "_sbss difere do inicio da .bss"
+[ $((16#$(sym __init_array_end) - 16#$(sym __init_array_start))) -eq 4 ] || bad "esperado 1 construtor na .init_array"
 
 # 4. Mnemonicos contra o e200z6
 grep -v '^#' e200z6_mnemonics.txt | sort -u > "$OUT/z6.txt"

@@ -63,6 +63,15 @@ SECTIONS
         _ebss = .;
     } > RAM
 
+    /* Secoes que o ld do alvo powerpc-linux cria sozinho (PLT/IPLT, stubs de desvio longo, relocacoes dinamicas).
+       Num firmware estatico sem PIC elas tem de ficar vazias; os ASSERT abaixo barram o contrario. */
+    .glink     : { *(.glink) }     > FLASH
+    .iplt      : { *(.iplt) }      > FLASH
+    .branch_lt : { *(.branch_lt) } > FLASH
+    .rela.dyn  : { *(.rela.iplt) *(.rela.*) } > FLASH
+    ASSERT(SIZEOF(.glink) == 0 && SIZEOF(.iplt) == 0 && SIZEOF(.branch_lt) == 0 && SIZEOF(.rela.dyn) == 0,
+           "secoes de PLT/stub/relocacao dinamica nao vazias: build com PIC ou desvio fora de alcance?")
+
     /* IVPR so tem os 16 bits altos: todos os vetores tem de estar nos mesmos 64 KB. */
     ASSERT((e83_vectors >> 16) == ((e83_vectors_end - 1) >> 16), "vetores atravessam uma fronteira de 64 KB")
     ASSERT((e83_isr_table & 0x7FF) == 0, "tabela do INTC fora do alinhamento de 2 KB")
