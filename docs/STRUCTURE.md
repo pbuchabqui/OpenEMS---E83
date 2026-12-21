@@ -15,8 +15,7 @@ OpenEMS---E83/
 │       ├── README.md
 │       ├── lib/          # API C NXP (canônico; versionado no git)
 │       └── e83/          # etpu_init.c da placa (canônico)
-├── tools/
-└── public/assets/aistudio/  # legado AI Studio (não usado pelo check.sh)
+└── public/assets/aistudio/  # plano completo + legado AI Studio (fontes não usados pelo build)
 ```
 
 ## Fontes eTPU canônicos

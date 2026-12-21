@@ -9,7 +9,7 @@ Firmware bare-metal e camada de baixo nível para transformar a central **GM ACD
 
 Reaproveitar o hardware da E83 (drivers inteligentes, condicionadores de sinal, alimentação, etc.) e rodar um Engine Management System open-source em cima dele, migrando a lógica de controle de motor (originalmente desenvolvida em STM32) para uma camada HAL/BSP bare-metal no silício NXP.
 
-O projeto usa **Book E** (não VLE) com GCC mainline, reaproveitando a toolchain e a suíte de testes já validadas no porting GPEC2A (MPC5674F).
+O projeto usa **Book E** (não VLE) com GCC mainline, a mesma toolchain do porting GPEC2A (MPC5674F), onde o custo do soft-float foi medido (zero).
 
 ## Arquitetura do silício (resumo)
 
@@ -28,9 +28,11 @@ O projeto usa **Book E** (não VLE) com GCC mainline, reaproveitando a toolchain
 ```
 docs/                 → documentação (planejamento, estrutura alvo)
 firmware/
-  etpu1/              → headers + imagem eTPU1 da AN4907 (DO NOT EDIT)
+  etpu1/              → headers gerados + imagem eTPU1 da AN4907 (DO NOT EDIT)
+  etpu/lib/           → API C da biblioteca eTPU da AN4907 (NXP) + knock_filter.c
+  etpu/e83/           → etpu_init.c da placa E83
   mpc5565/            → crt0.S, linker, clock, flash_biu, check.sh
-public/assets/aistudio/  → fontes eTPU (.c), PDF, legado AI Studio
+public/assets/aistudio/  → plano completo, PDF e legado AI Studio (não usado pelo build)
 src/                  → scaffold React (AI Studio) — não usado pelo firmware
 ```
 
@@ -51,14 +53,18 @@ O script **não executa no chip** — apenas valida estaticamente que o binário
 
 ## eTPU1 (Engine Control Set — AN4907)
 
-| Função   | Número | Uso principal                  |
-|----------|--------|--------------------------------|
-| CAM      | 0      | Posição do comando             |
-| CRANK    | 1      | Posição do virabrequim (ângulo)|
-| FUEL     | …      | Injeção                        |
-| SPARK    | 6      | Ignição                        |
-| KNOCK    | 5      | Janela de detonação            |
-| TG       | …      | Torque / outros                |
+Números de função conforme `firmware/etpu1/etpu_set.h`:
+
+| Função      | Número | Uso principal                                        |
+|-------------|--------|------------------------------------------------------|
+| CAM         | 0      | Posição do comando                                   |
+| CRANK       | 1      | Posição do virabrequim (base angular)                |
+| CRANK_EMUL  | 2      | Emulação de virabrequim (não usada pelo `etpu_init.c`) |
+| FUEL        | 3      | Injeção                                              |
+| INJ         | 4      | Injeção multipulso por bancos (não usada pelo `etpu_init.c`) |
+| KNOCK       | 5      | Janela de detonação                                  |
+| SPARK       | 6      | Ignição                                              |
+| TG          | 7      | *Tooth Generator*: gera padrões de CRANK/CAM para bancada (não usada pelo `etpu_init.c`) |
 
 **Aviso crítico:** nunca use a configuração eTPU2 (pasta “ETPU2 configuration” da AN4907SW). Os opcodes travam o eTPU do MPC5565.
 
@@ -66,7 +72,7 @@ O script **não executa no chip** — apenas valida estaticamente que o binário
 
 | Documento | Conteúdo |
 |-----------|----------|
-| [docs/planejamento.md](docs/planejamento.md) | Resumo das decisões críticas + link para o plano completo |
+| [docs/planejamento.md](docs/planejamento.md) | Link para o plano completo + estado e pendências |
 | [docs/STRUCTURE.md](docs/STRUCTURE.md) | Layout alvo e estado da reorganização |
 | Plano completo (~60 KB) | `public/assets/aistudio/planejamento_baremetal_mpc5565_e83_v2_*.md` |
 
@@ -84,11 +90,13 @@ O plano cobre: backup / censura / JTAG, mapeamento de pinos, startup (RCHW, TLB,
 1. [x] crt0 + linker + verificação estática
 2. [x] Imagem eTPU1 da AN4907 integrada
 3. [x] Documentação inicial (`README`, `docs/`)
-4. [ ] Mapeamento completo de pinos da placa E83
-5. [ ] Confirmação de censura / backup via BAM ou software GM
-6. [ ] Reescrita limpa de `etpu_init.c` a partir do `etpu_gct.c` da AN4908
-7. [ ] Medição do cristal e configuração definitiva do FMPLL
-8. [ ] Integração com a lógica de controle de motor do OpenEMS
+4. [x] Reescrita de `etpu_init.c` a partir do `etpu_gct.c` da AN4908 (canais CAM/FUEL/SPARK provisórios até o item 6)
+5. [x] HAL do FMPLL (80 MHz) e do `FLASH_BIUCR`, com a escrita rodando da SRAM
+6. [ ] Mapeamento completo de pinos da placa E83
+7. [ ] Medição do cristal (`E83_XTAL_HZ`, obrigatório no build) e da grade de velocidade do chip
+8. [ ] Confirmação de censura / backup via BAM ou software GM
+9. [ ] INTC (registro de handlers), SIU e eQADC
+10. [ ] Integração com a lógica de controle de motor do OpenEMS
 
 ## Avisos
 

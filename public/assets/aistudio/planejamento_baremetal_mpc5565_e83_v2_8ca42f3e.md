@@ -470,6 +470,7 @@ Nesta etapa, a lógica de controle do seu projeto STM32 é conectada aos perifé
   - As instruções foram auditadas contra o e200z6RM: todas suportadas (Fase 2.1).
   
   Detalhes na Fase 2.3.
+- **Local dos fontes eTPU (2026-12-21):** a biblioteca da AN4907 está em `firmware/etpu/lib/` e o `etpu_init.c` em `firmware/etpu/e83/`, com nomes sem o sufixo de hash. São os únicos que o `check.sh` lê. As cópias com hash em `public/assets/aistudio/` ficam só como legado: edite os de `firmware/etpu/`. O mapeamento está em `firmware/etpu/ORIGEM.txt`.
 - O `etpu_init.c` foi **reescrito em 2026-12-20** a partir do `etpu_gct.c` da AN4908. O que foi feito:
   - **Canais:** CRANK no canal 0 e KNOCK no 30, com `#error` se violados. CAM/FUEL/SPARK são provisórios, com `#warning` até `E83_PINOUT_CONFIRMADO`.
   - **Unidades e endereços:** TCR1 = 40 MHz, todos os tempos via `USEC2TCR1`, endereços do eTPU no MPC5565.
