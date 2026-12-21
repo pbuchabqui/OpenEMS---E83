@@ -6,6 +6,7 @@ OpenEMS---E83/
 ├── docs/
 │   ├── README.md
 │   ├── STRUCTURE.md
+│   ├── comparacao_openems_ms42.md
 │   └── planejamento.md
 ├── firmware/
 │   ├── mpc5565/          # boot, clock, flash, INTC, base de tempo, linker, check.sh
