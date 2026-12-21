@@ -400,7 +400,18 @@ Nesta etapa, a lógica de controle do seu projeto STM32 é conectada aos perifé
 * `etpu_init.c`: Inicialização completa do `eTPU_A` (1ª geração, limite **12 KB SCM**) com `CRANK`, `CAM`, `FUEL`, `SPARK` e `KNOCK` @ 50 kHz.
 
 **Revisão (estado real em 2026-12-20):**
-- `linker.ld` e `crt0.s` **não existem** no repositório. São trabalho a fazer.
+- **`crt0.S` e *linker script* escritos em 2026-12-20**, em `firmware/mpc5565/`: `crt0.S`, `boot_defs.h`, `mpc5565_e83.ld` e `check.sh`. Conteúdo:
+  - **Boot:** só pela Flash, Book E, `RCHW = 0x005A`.
+  - **Inicialização:** BTB invalidado e desligado (`BUCSR = 0x200`). ECC dos 80 KB com 640 × `stmw r0`. Cópia da `.data`, zera a `.bss` e roda os construtores.
+  - **Vetores:** `IVPR` e IVOR0–8, 10–15 e 32–34. O IVOR9 não é gravado: a interrupção não existe no z6, e o manual não diz se o SPR 409 existe.
+  - **INTC:** modo vetor por software, 232 vetores, tabela alinhada em 2 KB.
+  - **MCSR:** limpo sem nunca gravar 1 num bit. O e200z6RM Rev. 0 dá o registrador como R/W, sem *write-1-to-clear*.
+  - **Mapa:** Flash 2 MB − 64 B, SRAM 80 KB, pilha de 8 KB no topo (`0x4001_4000`).
+  - **Fica para a HAL em C:** FMPLL (depende do cristal), `FLASH_BIUCR` (rotina na SRAM) e cache.
+  - **Verificação (`check.sh`), só estática:** monta e linka com um `main` de teste. Confere o RCHW e o vetor de reset, os vetores dentro dos 64 KB do `IVPR` e a tabela do INTC. Confere também os mnemônicos contra a Tabela 3-9 do e200z6 (`e200z6_mnemonics.txt`) e os SPRs contra a lista conferida.
+  - **Teste negativo:** a verificação reprova RCHW `0x085A`, IVOR35, IVOR9, `lwsync` (`0x7C2004AC`) e tabela do INTC desalinhada.
+  - **Não executado no chip.**
+- O texto original de `linker.ld` acima pedia uma seção `.dma_buffers`. Ela não foi criada: a SRAM inteira já é *cache-inhibited* na TLB do BAM, então qualquer buffer em `.bss` serve ao eDMA.
 - O ponto de partida natural é `linker/mpc5674f.ld` e `src/hal/mpc5674/boot.S`, do OpenEMS (porting GPEC2A, Book E). Eles já fazem RCHW, ECC da SRAM e cópia da `.data` sem reescrever a TLB do BAM.
 - Mudam no MPC5565: tamanhos (2 MB/80 KB), endereços de periféricos, FMPLL, `FLASH_BIUCR` e `IVOR`/`INTC`. E também:
   - `RCHW` passa a `0x005A`. O `0x085A` do GPEC2A liga um bit que no MPC5565 é reservado.
