@@ -5,44 +5,50 @@ OpenEMS---E83/
 ├── README.md
 ├── LICENSE                          # a definir
 ├── docs/
-│   ├── README.md                    # índice da documentação
+│   ├── README.md
 │   ├── STRUCTURE.md                 # este arquivo
-│   ├── planejamento.md              # planejamento técnico completo (v2)
-│   └── pinout/                      # (futuro) matriz de continuidade
+│   ├── planejamento.md
+│   └── pinout/                      # (futuro)
 ├── firmware/
 │   ├── mpc5565/                     # boot, clock, flash, linker, check.sh
-│   │   ├── crt0.S
-│   │   ├── mpc5565_e83.ld
-│   │   ├── boot_defs.h
-│   │   ├── clock.c / clock.h
-│   │   ├── flash_biu.c / flash_biu.h
-│   │   ├── rt.c
-│   │   ├── check.sh
-│   │   └── e200z6_mnemonics.txt
 │   ├── etpu1/                       # headers gerados AN4907 (DO NOT EDIT)
-│   │   ├── ORIGEM.txt
-│   │   ├── etpu_set.h
-│   │   ├── etpu_*_auto.h
-│   │   └── typedefs.h
-│   └── etpu/                        # (futuro) lib + init específico E83
-│       ├── lib/                     # etpu_util, crank, cam, fuel, spark, knock
-│       └── e83/                     # etpu_init.c específico da placa
-├── tools/                           # (futuro) scripts host-test, disasm
-└── public/assets/aistudio/          # legado AI Studio (fontes eTPU + PDF)
+│   └── etpu/
+│       ├── ORIGEM.txt
+│       ├── README.md
+│       ├── lib/                     # API C NXP (após ./tools/sync_etpu_lib.sh)
+│       └── e83/                     # etpu_init.c específico E83
+├── tools/
+│   └── sync_etpu_lib.sh             # copia aistudio → firmware/etpu
+└── public/assets/aistudio/          # legado AI Studio (fontes com hash)
 ```
 
 ## Estado atual da migração
 
 | Item | Status |
 |------|--------|
-| `docs/planejamento.md` | ✅ movido / copiado |
+| `docs/` | ✅ |
 | `firmware/mpc5565/` | ✅ estável |
-| `firmware/etpu1/` | ✅ headers + imagem no lugar certo |
-| Fontes `.c` da lib eTPU | ainda em `public/assets/aistudio/` (hash no nome) |
-| Scaffold React (AI Studio) | permanece no root; não faz parte do firmware |
+| `firmware/etpu1/` | ✅ headers + imagem |
+| `firmware/etpu/` layout + ORIGEM | ✅ |
+| `firmware/etpu/lib/` fontes NXP | ⏳ rodar `./tools/sync_etpu_lib.sh` |
+| `knock_filter.c` | ✅ em `firmware/etpu/lib/` |
+| Scaffold React | permanece no root |
+
+## Como popular `firmware/etpu/lib/`
+
+Na raiz do repositório:
+
+```bash
+chmod +x tools/sync_etpu_lib.sh
+./tools/sync_etpu_lib.sh
+```
+
+Isso remove o sufixo de hash dos arquivos exportados pelo AI Studio e coloca
+nomes canônicos (`etpu_cam.c`, `etpu_util.h`, etc.).
 
 ## Convenções
 
-- **NXP / Freescale**: arquivos com aviso `DO NOT EDIT` e `All Rights Reserved` ficam em `firmware/etpu1/` (headers) e, no futuro, em `firmware/etpu/lib/`.
-- **Código próprio**: tudo o mais em `firmware/mpc5565/` e (futuro) `firmware/etpu/e83/`.
-- O `check.sh` ainda referencia `public/assets/aistudio/` para os `.c` da biblioteca. Quando os fontes forem copiados para `firmware/etpu/lib/`, o script será atualizado.
+- **NXP / Freescale** (`DO NOT EDIT`): `firmware/etpu1/` e `firmware/etpu/lib/`
+- **Código próprio E83**: `firmware/mpc5565/`, `firmware/etpu/e83/`, `knock_filter.c`
+- O `check.sh` ainda aceita fontes em `public/assets/aistudio/` (fallback) e
+  prefere `firmware/etpu/lib` + `firmware/etpu/e83` quando existirem.
