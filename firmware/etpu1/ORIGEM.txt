@@ -1,0 +1,21 @@
+Origem dos arquivos desta pasta (copiados sem alteracao; os da NXP dizem "DO NOT EDIT" e "All Rights Reserved",
+como os etpu_*.c/.h ja versionados em public/assets/aistudio/). Repositorio privado.
+
+etpu_set.h e etpu_*_auto.h: imagem eTPU de 1a geracao (FS_ETPU_ARCHITECTURE ETPU, FS_ETPU_ENTRY_TABLE 0x0000,
+  FS_ETPU_MISC 0xc46871a4), gerada pela NXP em 02/12/2015.
+  Fonte: AN4907SW/eTPU_Dev_CodeWarrior10.2.2/EngineControlSet/ETPU configuration/cpu/
+  NAO usar a pasta irma "ETPU2 configuration" (MPC5674F): opcodes do eTPU2 travam o eTPU do MPC5565.
+typedefs.h: tipos usados por etpu_struct.h/etpu_util.h.
+  Fonte: AN4908SW/MPC5674F_EngineControlDemo_CodeWarrior10.6/Project_Headers/typedefs.h
+
+SHA-256 na copia (2026-12-20):
+5ec5af6d06ea90432c435ac9fc7ead529f5a1de47084af53b9758663442fb777  etpu_cam_auto.h
+6c5015ecb16e229d0517c345cdc0bc2044bf2f0ed23f03dc03d36afbba7dfd22  etpu_crank_auto.h
+4d09d53c6c176191760f57cb3348162462cd37b1a3d3c400f1e407f8cfcaf104  etpu_crank_emul_auto.h
+0afaa4573d0fbe92ccc322073e6933fd95ff6daaf3fd78975130360c2d6938f4  etpu_fuel_auto.h
+8905990ec91e4d80321f0c6e7a495e04dc912e4aaecac26e6d129adcec5dcff3  etpu_inj_auto.h
+88eb160763c8a192884b6f212a84e1f100e9b493765f0bfd8d1b7fb242b3d205  etpu_knock_auto.h
+4d25f49bca4f8f7594c19ea4297565a4ab1ae7cf2327a3e73ff38a2136ef3439  etpu_set.h
+fcecd1883d5ba2cab74b51b5ea28d92053aa1c130ab38508194c7b6d5626b2f9  etpu_spark_auto.h
+4aeed58344c28e724f37f330f43ef5a3960cf44b831d0cea9e086192d24fc5c9  etpu_tg_auto.h
+836f486a1e89c2652044829145ec664d01359ee2c0906a2b956e0e3c35502b62  typedefs.h

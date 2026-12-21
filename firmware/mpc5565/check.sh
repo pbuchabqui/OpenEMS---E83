@@ -7,7 +7,10 @@
 #   3. nenhum simbolo indefinido; Flash/RAM dentro dos limites (os ASSERT do linker); .data/.bss/.rodata/
 #      .init_array no lugar, _sidata = LMA da .data, imagem dentro da Flash;
 #   4. todo mnemonico emitido (objdump -M raw) esta na Tabela 3-9 do e200z6 (e200z6_mnemonics.txt);
-#   5. nenhum mtspr/mfspr para SPR fora da lista do e200z6 usada pelo crt0.
+#   5. nenhum mtspr/mfspr para SPR fora da lista do e200z6 usada pelo crt0;
+#   6. crt0 + rt.c + biblioteca eTPU (AN4907) + etpu_init.c, com os headers eTPU1 de firmware/etpu1/: compila sem
+#      avisos (fora o #warning de pinagem provisoria), linka sem indefinidos, etpu_code = 9172 B (imagem eTPU1;
+#      a do eTPU2 reprova) e passa pelas mesmas auditorias 4 e 5.
 # Requer powerpc-linux-gnu-gcc-13 (ou CC_PPC). Sem ele, FALHA (um verde sem verificar nada nao vale).
 set -u
 cd "$(dirname "$0")"
@@ -78,31 +81,99 @@ dlma=$((16#$(sec .data 5))); dsz=$((16#$(sec .data 3)))
 [ $((16#$(sec .bss 4))) -eq $((16#$(sym _sbss))) ] || bad "_sbss difere do inicio da .bss"
 [ $((16#$(sym __init_array_end) - 16#$(sym __init_array_start))) -eq 4 ] || bad "esperado 1 construtor na .init_array"
 
-# 4. Mnemonicos contra o e200z6
+# 4 e 5. Auditoria de um ELF: mnemonicos contra a Tabela 3-9 do e200z6 e SPRs contra a lista conferida.
 grep -v '^#' e200z6_mnemonics.txt | sort -u > "$OUT/z6.txt"
-# O objdump chama de "sync" o opcode 0x7C0004AC, que no e200z6 e o msync (Tabela 3-9). So esse encoding vira
-# msync; qualquer outro sync (lwsync = 0x7C2004AC, por exemplo) fica com o nome e reprova.
-"$OBJDUMP" -d -M raw "$OUT/e83.elf" \
-    | awk -F'\t' 'NF >= 3 { split($3, a, " "); m = a[1]; if (m == "" || m == ".long") next;
-                            if (m == "sync" && $2 ~ /^7c 00 04 ac/) m = "msync"; print m }' | sort -u > "$OUT/mnem.txt"
-fora=$(comm -23 "$OUT/mnem.txt" "$OUT/z6.txt" | tr '\n' ' ')
-[ -z "$fora" ] || bad "mnemonicos fora da Tabela 3-9 do e200z6: $fora"
-
-# 5. SPRs: so os da Fig. 3-2 do RM/CORE que o crt0 precisa (1/8/9 = XER/LR/CTR, que o modo cru mostra como mtspr)
+# SPRs da Fig. 3-2 do RM/CORE que o codigo usa (1/8/9 = XER/LR/CTR, que o modo cru mostra como mtspr/mfspr).
 ok_spr=" 1 8 9 26 27 63 284 285 400 401 402 403 404 405 406 407 408 410 411 412 413 414 415 528 529 530 572 1008 1013 "
-# objdump sem bytes: "<end>:\tmtspr   1013,r3" (mnemonico e operandos no mesmo campo, separados por espacos).
-sprs=$("$OBJDUMP" -d -M raw --no-show-raw-insn "$OUT/e83.elf" \
-    | awk -F'\t' 'NF >= 2 { split($2, a, " "); if (a[1] != "mtspr" && a[1] != "mfspr") next;
-                            split(a[2], o, ","); print (a[1] == "mtspr") ? o[1] : o[2] }' | sort -un)
-[ -n "$sprs" ] || bad "nenhum mtspr/mfspr lido (o parser do objdump quebrou?)"
-for s in $sprs; do
-    case "$ok_spr" in *" $s "*) ;; *) bad "SPR $s nao esta na lista conferida do e200z6" ;; esac
-done
+audit() {   # $1 = ELF, $2 = arquivo de saida com os mnemonicos
+    # O objdump chama de "sync" o opcode 0x7C0004AC, que no e200z6 e o msync (Tabela 3-9). So esse encoding vira
+    # msync; qualquer outro sync (lwsync = 0x7C2004AC, por exemplo) fica com o nome e reprova.
+    "$OBJDUMP" -d -M raw "$1" \
+        | awk -F'\t' 'NF >= 3 { split($3, a, " "); m = a[1]; if (m == "" || m == ".long") next;
+                                if (m == "sync" && $2 ~ /^7c 00 04 ac/) m = "msync"; print m }' | sort -u > "$2"
+    local fora; fora=$(comm -23 "$2" "$OUT/z6.txt" | tr '\n' ' ')
+    [ -z "$fora" ] || bad "$(basename "$1"): mnemonicos fora da Tabela 3-9 do e200z6: $fora"
+    # objdump sem bytes: "<end>:\tmtspr   1013,r3" (mnemonico e operandos no mesmo campo, separados por espacos).
+    local sprs s; sprs=$("$OBJDUMP" -d -M raw --no-show-raw-insn "$1" \
+        | awk -F'\t' 'NF >= 2 { split($2, a, " "); if (a[1] != "mtspr" && a[1] != "mfspr") next;
+                                split(a[2], o, ","); print (a[1] == "mtspr") ? o[1] : o[2] }' | sort -un)
+    [ -n "$sprs" ] || bad "$(basename "$1"): nenhum mtspr/mfspr lido (o parser do objdump quebrou?)"
+    for s in $sprs; do
+        case "$ok_spr" in *" $s "*) ;; *) bad "$(basename "$1"): SPR $s nao esta na lista conferida do e200z6" ;; esac
+    done
+}
+flash_of() {
+    local f=0 h
+    for h in $("$OBJDUMP" -h "$1" | awk '$2 ~ /^\.(rchw|vectors|text|isr_table|rodata|init_array|data)$/ { print $3 }'); do
+        f=$((f + 16#$h))
+    done
+    echo $f
+}
+ram_of() {
+    local r=0 h
+    for h in $("$OBJDUMP" -h "$1" | awk '$2 ~ /^\.(data|bss)$/ { print $3 }'); do r=$((r + 16#$h)); done
+    echo $r
+}
+audit "$OUT/e83.elf" "$OUT/mnem.txt"
+echo "check: crt0: $(wc -l < "$OUT/mnem.txt") mnemonicos distintos; Flash $(flash_of "$OUT/e83.elf") B; $OUT/e83.elf"
 
-flash=0
-for h in $("$OBJDUMP" -h "$OUT/e83.elf" | awk '$2 ~ /^\.(rchw|vectors|text|isr_table|rodata|init_array|data)$/ { print $3 }'); do
-    flash=$((flash + 16#$h))
+# 6. crt0 + rt.c + biblioteca eTPU (AN4907, eTPU1) + etpu_init.c, com um main que chama e83_etpu_init/start.
+#    Os fontes da biblioteca estao em public/assets/aistudio/ com sufixo de hash no nome (exportacao do AI Studio);
+#    sao copiados sem o sufixo para o diretorio de build. Os headers gerados vem de firmware/etpu1/.
+REPO=$(cd ../.. && pwd)
+AS="$REPO/public/assets/aistudio"
+E="$OUT/etpu"; mkdir -p "$E"
+for f in "$AS"/etpu_*.c "$AS"/etpu_*.h; do
+    n=$(basename "$f" | sed -E 's/_[0-9a-f]{8}\.([ch])$/.\1/')
+    cp "$f" "$E/$n"
 done
-echo "check: $(wc -l < "$OUT/mnem.txt") mnemonicos distintos, todos no e200z6; Flash usada ${flash} B; ELF em $OUT/e83.elf"
+for n in etpu_util.c etpu_crank.c etpu_cam.c etpu_fuel.c etpu_spark.c etpu_knock.c etpu_init.c; do
+    [ -f "$E/$n" ] || bad "fonte $n nao achado em public/assets/aistudio/"
+done
+cat > "$E/main_etpu.c" <<'EOF2'
+#include <stdint.h>
+int32_t e83_etpu_init(void);
+void e83_etpu_start(void);
+volatile int32_t e83_etpu_err;
+int main(void)
+{
+    e83_etpu_err = e83_etpu_init();
+    if (e83_etpu_err == 0) {
+        e83_etpu_start();
+    }
+    for (;;) { }
+}
+EOF2
+CFL="$ARCH -std=c99 -Wall -Wextra -Werror -Wno-error=cpp -I$E -I../etpu1"
+objs="$OUT/crt0.o"
+"$CC" $ARCH -std=c99 -Wall -Wextra -Werror -fno-builtin -fno-tree-loop-distribute-patterns -c rt.c -o "$E/rt.o" \
+    || bad "rt.c nao compila"
+objs="$objs $E/rt.o"
+for n in etpu_util etpu_crank etpu_cam etpu_fuel etpu_spark etpu_knock etpu_init main_etpu; do
+    # -Wno-error=cpp: o #warning de pinagem provisoria do etpu_init.c (E83_PINOUT_CONFIRMADO) avisa, nao reprova.
+    "$CC" $CFL -c "$E/$n.c" -o "$E/$n.o" 2> "$E/$n.err" || { bad "$n.c nao compila: $(grep -m1 error "$E/$n.err")"; continue; }
+    # Conta os avisos do compilador; so o #warning (-Wcpp) do etpu_init.c e tolerado, e so nele.
+    if [ "$n" = etpu_init ]; then
+        w=$(grep 'warning:' "$E/$n.err" | grep -vc '\[-Wcpp\]')
+        grep -q 'E83_PINOUT_CONFIRMADO' "$E/$n.err" || bad "etpu_init.c: o #warning de pinagem provisoria sumiu"
+    else
+        w=$(grep -c 'warning:' "$E/$n.err")
+    fi
+    [ "$w" -eq 0 ] || bad "$n.c: $w avisos do compilador: $(grep 'warning:' "$E/$n.err" | grep -v '\[-Wcpp\]' | head -1)"
+    objs="$objs $E/$n.o"
+done
+if "$CC" $ARCH -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none -Wl,--orphan-handling=error \
+        -T mpc5565_e83.ld -Wl,--no-undefined -Wl,-Map,"$OUT/e83_etpu.map" $objs -lgcc -o "$OUT/e83_etpu.elf" 2> "$E/link.err"; then
+    u=$("$NM" -u "$OUT/e83_etpu.elf"); [ -z "$u" ] || bad "e83_etpu.elf: indefinidos: $u"
+    # A imagem eTPU1 da AN4907 tem 9172 B (etpu_report.html da NXP) e cabe nos 12288 B da SCM do MPC5565.
+    csz=$("$NM" -S "$OUT/e83_etpu.elf" | awk '$4 == "etpu_code" { print $2 }')
+    [ -n "$csz" ] && [ $((16#$csz)) -eq 9172 ] || bad "etpu_code com 0x${csz:-?} bytes, esperado 9172"
+    [ -n "$csz" ] && [ $((16#$csz)) -le 12288 ] || bad "etpu_code nao cabe nos 12 KB da SCM"
+    audit "$OUT/e83_etpu.elf" "$OUT/mnem_etpu.txt"
+    echo "check: crt0+eTPU: $(wc -l < "$OUT/mnem_etpu.txt") mnemonicos distintos; Flash $(flash_of "$OUT/e83_etpu.elf") B; RAM .data+.bss $(ram_of "$OUT/e83_etpu.elf") B; etpu_code $((16#${csz:-0})) B; $OUT/e83_etpu.elf"
+else
+    bad "link do crt0 + eTPU: $(grep -m3 -E 'error|undefined' "$E/link.err" | tr '\n' ' ')"
+fi
+
 [ "$fail" = 0 ] && echo "check: OK (estatico; nao executado no chip)"
 exit $fail

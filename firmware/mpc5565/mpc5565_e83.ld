@@ -76,5 +76,6 @@ SECTIONS
     ASSERT((e83_vectors >> 16) == ((e83_vectors_end - 1) >> 16), "vetores atravessam uma fronteira de 64 KB")
     ASSERT((e83_isr_table & 0x7FF) == 0, "tabela do INTC fora do alinhamento de 2 KB")
     ASSERT(_ebss <= _stack_top - _stack_size, "RAM: .data+.bss invadem a pilha")
-    /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) *(.gnu*) }
+    /* .PPC.EMB.apuinfo: nota do GCC/as sobre APUs usadas (isel etc.); metadado, nao vai para a Flash. */
+    /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) *(.gnu*) *(.PPC.EMB.apuinfo) }
 }

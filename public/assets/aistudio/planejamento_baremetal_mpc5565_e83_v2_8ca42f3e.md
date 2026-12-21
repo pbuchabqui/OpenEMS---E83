@@ -439,4 +439,10 @@ Nesta etapa, a lógica de controle do seu projeto STM32 é conectada aos perifé
   - **Segurança:** FUEL e SPARK sobem com `GENERATION_DISABLED`, para não haver *dwell* nem injeção antes do sincronismo.
   - **Verificação:** compila sem avisos com `powerpc-linux-gnu-gcc-13 -Wall -Wextra` contra os headers AN4907 e o `etpu_set.h` eTPU1. O link parcial fecha (`etpu_code` = 9172 B). Os valores calculados foram conferidos no `qemu-ppc`.
   - **Não foi executado no chip.** A decisão de fase pelo CAM (`fs_etpu_crank_set_sync`) fica para a aplicação.
-- Faltam no repositório os `etpu_*_auto.h` e o `etpu_set.h` eTPU1. Ambos vêm de `AN4907SW/.../ETPU configuration/cpu/`.
+- **Headers eTPU1 no repositório (2026-12-20):** `firmware/etpu1/` traz o `etpu_set.h`, os nove `etpu_*_auto.h` de `AN4907SW/.../ETPU configuration/cpu/` e o `typedefs.h` do demo AN4908, copiados sem alteração. Origem e SHA-256 estão em `ORIGEM.txt`. `firmware/mpc5565/rt.c` traz `memcpy`/`memmove`/`memset` para o build sem libc.
+- O `check.sh` agora compila e linka `crt0` + `rt.c` + biblioteca eTPU + `etpu_init.c`:
+  - sem avisos, fora o `#warning` de pinagem provisória;
+  - sem símbolos indefinidos;
+  - `etpu_code` = 9172 B (a imagem do eTPU2 reprova);
+  - 54 mnemônicos, todos do e200z6;
+  - cerca de 20 KB de Flash e 424 B de `.data`+`.bss`.
