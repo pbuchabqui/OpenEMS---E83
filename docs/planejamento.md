@@ -16,6 +16,7 @@ Este arquivo só aponta para ele e lista o estado. Não copie decisões para cá
 - `firmware/mpc5565/check.sh` cobre tudo isso.
 - Teste de link do OpenEMS (commit fixo, stubs no lugar da HAL): `firmware/openems_link/link_openems.sh`, com `OPENEMS_DIR`. Flash 186 KB, RAM 42,5 KB; não executável.
 - Adaptador eTPU do agendador/CKP do OpenEMS: `firmware/openems_port/` (compilado e linkado; camada pura com teste de host; nunca rodou).
+- Driver do CAN (`firmware/openems_port/can_e83.cpp`, FlexCAN A, 500 kbps), com teste de host; pads desligados até a bancada.
 - `main` do OpenEMS portado: `firmware/openems_main/main_e83.cpp` (linkado; não executável até os drivers de HAL).
 
 ## Pendente (depende da bancada)
@@ -26,8 +27,8 @@ Este arquivo só aponta para ele e lista o estado. Não copie decisões para cá
 
 ## Próximo no firmware
 
-- Porte do `main` (inicialização e laço de 2/10/100 ms do `main_stm32.cpp`).
-- SIU e eQADC após a matriz de pinos.
+- UART (eSCI) para o `hal/uart.h`.
+- SIU, eQADC, PWM e ETB após a matriz de pinos.
 
 ---
 

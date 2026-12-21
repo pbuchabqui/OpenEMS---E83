@@ -9,7 +9,7 @@
  * compilador confere cada assinatura.
  *
  * Grupos (ver o plano, Artefatos):
- *   1. HAL do chip (ADC, CAN, SD, PWM, GPIO auxiliar, ETB/EWG, flex fuel, A/C, UART, sistema): drivers da E83 a
+ *   1. HAL do chip (ADC, SD, PWM, GPIO auxiliar, ETB/EWG, flex fuel, A/C, UART, sistema): drivers da E83 a
  *      escrever. As funcoes que so o main chama (UART, adc_idle_poll, init de flex/A/C,
  *      etb_driver_pins_safe_early) entraram com o porte do main.
  *   2. Agendador/CKP: nao e mais stub. O backend TIM5 do STM32 (ecu_sched.cpp e ckp.cpp) fica fora do link e o
@@ -74,13 +74,7 @@ void aux_gpio_init() noexcept E83_STUB
 void aux_gpio_write(AuxLine, bool) noexcept E83_STUB
 bool aux_gpio_key_raw() noexcept E83_STUB
 
-void can0_init() noexcept E83_STUB
-bool can0_tx(const CanFrame&) noexcept E83_STUB
-bool can0_rx_pop(CanFrame&) noexcept E83_STUB
-uint32_t can0_get_rx_lost() noexcept E83_STUB
-bool can0_bus_off() noexcept E83_STUB
-bool can0_recover() noexcept E83_STUB
-uint32_t can0_get_recoveries() noexcept E83_STUB
+/* CAN (hal/can.h): firmware/openems_port/can_e83.cpp. */
 
 bool ewg_driver_init() noexcept E83_STUB
 void ewg_driver_set_motor_pwm(int16_t) noexcept E83_STUB
