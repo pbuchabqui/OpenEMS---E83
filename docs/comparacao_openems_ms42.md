@@ -1,6 +1,6 @@
 # OpenEMS × MS42 (Funktionsrahmen): comparação de funcionamento e lacunas para a E83
 
-> **Status:** versão enxuta para repo público (sem fórmulas nem calibração do FR). Levantamento feito em 2026-12-21 a partir da leitura do texto. Nada foi medido em motor; nenhuma lacuna listada aqui está implementada.
+> **Status:** versão enxuta para repo público (sem fórmulas nem calibração do FR). Levantamento feito em 2026-12-21 a partir da leitura do texto, com uma segunda passada no mesmo dia: sincronismo, variáveis de sistema, apontadores e reconferência, no código e no FR, de M1–M10, M12 e A3 (M11 e M13 não foram reabertas). Nada foi medido em motor. Das lacunas, só a A1 está implementada (testada no host, não no chip).
 
 ## O que foi comparado
 
@@ -75,26 +75,26 @@ Quase toda correção dos CHAP_6/7 é condicionada a um desses estados. O OpenEM
 | Função MS42 | OpenEMS | Diferença | Prioridade · onde |
 |---|---|---|---|
 | `LV_ST`: entra por rpm; sai para IS/PL acima de `IP_N_MAX_TOL_ST__TCO` (limiar por CLT); conta segmentos `CYCNR_ES_ST` | `detect_cranking` `engine/quick_crank.cpp:129`: limiares de entrada e saída fixos, com histerese | Limiar de saída fixo, não por CLT. Os eventos são contados em voltas (`g_crank_revs_x1000`), equivalente ao contador de segmentos | Baixa · [motor OpenEMS] |
-| Reset com motor girando (CHAP_5 1.1.2.2): acima de `IP_N_MAX_TOL_ST__TCO`, pula a partida e vai direto ao estado corrente | Sem tratamento explícito. Depois de um reset com motor girando, o `quick_crank` decide pelo rpm medido | Equivalente na prática, se o rpm sair acima do limiar de crank. Na E83 o sync do eTPU recomeça do zero | Baixa · [adaptador E83]: testar na bancada um reset em giro |
-| `LV_ST_ES`, partida abortada: congela `CYCNR_ES_ST`; se a nova partida vier antes de `C_T_MIN_ECU_REST`, continua o decaimento de onde parou e aplica `IP_TIPR_FAC_ST_ES__TCO` no prime | Ausente. Cada entrada no crank zera as voltas (`engine/quick_crank.cpp:314`) e o prime rearma depois de 200 ms parado (`kPrimeIdleResetMs`, `:73`) | **Lacuna.** Partidas repetidas e curtas reinjetam a dose cheia de partida e o prime inteiro: risco de afogar o motor frio | **Alta** · [motor OpenEMS]. O prime em si é do adaptador: um fator por partida repetida caberia em `ecu_sched_fire_prime_pulse` (`firmware/openems_port/etpu_port.cpp:698`), mas o certo é no `quick_crank` |
-| `LV_REST`, nova partida a quente: `TCO_REST` gravado na NVM; é restart se a CLT caiu menos que `C_TCO_DIF_MAX_REST`. Fatores `TI_ST_REST` e `IP_TI_AST_REST__TCO` | `g_crank_hot` `engine/quick_crank.cpp:320`: CLT ≥ limiar, ou parada recente na mesma energização | Mesmo objetivo. A MS42 compara com a CLT da parada (gravada), o OpenEMS usa a CLT absoluta | Média · [motor OpenEMS] |
+| Reset com motor girando (CHAP_5 1.1.2.2): acima de `IP_N_MAX_TOL_ST__TCO`, pula a partida e vai direto ao estado corrente | Sem tratamento explícito, mas o código chega ao mesmo resultado: depois do reset, acima do rpm de entrada no crank, `detect_cranking` não entra em partida (`engine/quick_crank.cpp:129`) e `prime_on_tooth` não pede prime acima do rpm de saída (`:194`) | **Equivalente, pela leitura do código** (antes: "na prática"). Na E83 não há saída até o FULL_SYNC (§10A) | Baixa · [adaptador E83]: só confirmar na bancada um reset em giro |
+| `LV_ST_ES`, partida abortada: congela `CYCNR_ES_ST`; se a nova partida vier antes de `C_T_MIN_ECU_REST`, continua o decaimento de onde parou e aplica `IP_TIPR_FAC_ST_ES__TCO` no prime | Ausente. Partida abortada não conta como motor que girou, e o prime rearma depois de 200 ms parado (`kPrimeIdleResetMs`, `engine/quick_crank.cpp:73`). Há corte por pedal no fundo para desafogar (`crank_flood_clear_active`, `engine/engine_calc.cpp:316`) | **Lacuna confirmada, com um ajuste.** O que se repete é o **prime inteiro** a cada tentativa. O decaimento por voltas vem desligado (`engine/quick_crank.cpp:336`), então zerar as voltas não muda a dose com os padrões. O corte por pedal é recurso manual, que a primeira passada não citou | **Alta** · [motor OpenEMS]. O prime em si é do adaptador: um fator por partida repetida caberia em `ecu_sched_fire_prime_pulse` (`firmware/openems_port/etpu_port.cpp:703`), mas o certo é no `quick_crank` |
+| `LV_REST`, nova partida a quente: `TCO_REST` gravado na NVM; é restart se a CLT caiu menos que `C_TCO_DIF_MAX_REST`. Fatores `TI_ST_REST` e `IP_TI_AST_REST__TCO` | `g_crank_hot` `engine/quick_crank.cpp:320`: CLT ≥ limiar, ou parada recente na mesma energização | Mesmo objetivo. A MS42 compara com a CLT da parada (gravada), o OpenEMS usa a CLT absoluta. O ramo "parada recente" vem desligado (`oem_restart_window_s` = 0) | Média · [motor OpenEMS] |
 | `LV_PU`/`LV_PUC`, entrada e saída do corte: limiar por CLT e por A/C ligado, gradiente de rotação (`C_N_GRD_MIN`) e histerese grande ao entrar, reduzida depois de `C_CYCNR_HYS_PUC` | `fuel_decel_cut_update` `engine/fuel_calc.cpp:569`: APP fechado, CLT, vácuo (MAP), inibição pós-troca de marcha, entrada deslocada por CLT, histerese fixa de TPS/CLT/MAP | O OpenEMS tem gates que a MS42 não tem (MAP, marcha). Faltam o **gradiente de rotação** (saída antecipada em queda rápida para não morrer) e o limiar por A/C ligado | Média · [motor OpenEMS] |
 | `LV_PU_PUC_TRA_FAST`, desaceleração rápida (CHAP_5 1.2.3): decide se corta já ou espera | Ausente | Ligado ao retardo `IGA_PU_PUC` | Baixa · [motor OpenEMS] |
 | `LV_INF`, função de interceptação, e o limiar `C_N_MAX_INF` | Ausente | Amortece a volta à lenta vindo do corte em rotação baixa. Ligado à lacuna do gradiente de rotação acima | Média · [motor OpenEMS] |
 | `LV_TI_AST`/`LV_IGA_AST`, pós-partida | `afterstart` `engine/quick_crank.cpp:32/42`: multiplicador por CLT que decai linearmente no tempo | Ver §2 | — |
 | `LV_WUP`: aquecimento até `TI_WUP` = 1 | `corr_clt` `engine/fuel_calc.cpp:195` | Ver §3 | — |
-| Power latch: `PWL_DLY_CTR`, `C_T_MAX_ECU` | `run_power_latch` `engine/auxiliaries.cpp:490` | Equivalente | — · E83: depende da NVM (item 14) |
+| Power latch: `PWL_DLY_CTR`, `C_T_MAX_ECU` | `run_power_latch` `engine/auxiliaries.cpp:490` | Equivalente | — · E83: a NVM já existe em código (item 14), não testada no chip |
 
 ## 2. Partida e pós-partida
 
 | Função MS42 | OpenEMS / E83 | Diferença | Prioridade · onde |
 |---|---|---|---|
-| **Primeira injeção** `TIPR` (2.2.1.1.1; CHAP_7 1.1.1.1.1 e 1.2.1.1): no evento de sync no gap, semi-grupo escolhido pelo nível do came, uma vez por tentativa; dose por temperatura, com correções | `prime_on_tooth` `engine/quick_crank.cpp:194` conta `crank_prime_tooth` dentes; na E83 o adaptador dispara um grupo pelo came latched (`prime_group_mask` `firmware/openems_port/etpu_port_math.h:229`, `ecu_sched_fire_prime_pulse` `etpu_port.cpp:698`) | **Já portado no estilo MS42** (commits `e009d69`, `dd50dc7`), compilado desligado (`E83_INJ_PADS_VERIFIED`, `etpu_port.cpp:57`; `kPrimeCamLevel`, `:97`). Faltam a correção de altitude e o fator de partida repetida (§1) | Bancada: confirmar pads e nível do came · [adaptador E83] |
+| **Primeira injeção** `TIPR` (2.2.1.1.1; CHAP_7 1.1.1.1.1 e 1.2.1.1): no evento de sync no gap, semi-grupo escolhido pelo nível do came, uma vez por tentativa; dose por temperatura, com correções | `prime_on_tooth` `engine/quick_crank.cpp:194` conta `crank_prime_tooth` dentes; na E83 o adaptador dispara um grupo pelo came latched (`prime_group_mask` `firmware/openems_port/etpu_port_math.h:248`, `ecu_sched_fire_prime_pulse` `etpu_port.cpp:703`) | **Já portado no estilo MS42** (commits `e009d69`, `dd50dc7`), compilado desligado (`E83_INJ_PADS_VERIFIED`, `etpu_port.cpp:61`; `kPrimeCamLevel`, `:101`). Faltam a correção de altitude e o fator de partida repetida (§1) | Bancada: confirmar pads e nível do came · [adaptador E83] |
 | **Injeção de partida** `TI_CST` (CHAP_7 1.2.1.2): por rotação e temperatura da partida, com desativação por contagem de segmentos | `quick_crank_flow_us` `engine/quick_crank.cpp:374`: REQ_FUEL × `kCrankFuelMult`(CLT) (`:22`) × `oem_crank_decay_factor_q8`(voltas) (`:336`, desligado por padrão) | A MS42 usa **rotação** como eixo e a temperatura **da partida** `TCO_ST`. O decaimento por contagem existe no OpenEMS, mas vem desligado | Média · [motor OpenEMS]: ligar e calibrar o decaimento |
 | Transição partida → pós-partida com limitação de variação (CHAP_7 1.2.1.2) | Degrau: no crank o fluxo é REQ_FUEL × mult; fora dele, fluxo de marcha × afterstart (`engine/quick_crank.cpp:374`) | **Lacuna.** O pulso salta de um caminho para o outro na saída do crank | Média · [motor OpenEMS] |
 | **Pós-partida** `TI_CAST` (CHAP_7 1.2.3.1): por IAT e temperatura da partida, decaimento por **segmentos**, fator de restart | `kAfterstartMultStart`/`kAfterstartDurationMs` (`engine/quick_crank.cpp:32/42`): por CLT, decaimento linear no **tempo** | Por tempo, um motor que pega em rotação baixa recebe menos ciclos de enriquecimento. Falta o eixo de IAT | Média · [motor OpenEMS] |
 | Ignição na partida `IGA_ST` (CHAP_6 1.3.1) | `crank_spark_deg` fixo (`engine/engine_calc.cpp:551`) | Sem dependência de CLT ou rotação | Baixa · [motor OpenEMS] |
-| **Multispark** (2.2.2.1.4, 2.2.2.2.2): **só em `LV_ES`/`LV_ST`**, CLT < `C_TCO_MAX_MPL`, sem salto de bateria (`LV_VB_JUMP`); carga e pausa calibradas, até depois do PMS, com duração limitada | `engine/engine_calc.cpp:295`: ativo sempre que rpm < `mspark_max_rpm_x10` (teto 1500 rpm, `engine/calibration.h:94`), padrão 2 faíscas extras (`engine/calibration.cpp:153`). Na E83, `mspark_plan` com carga ≥ 3 ms (`firmware/openems_port/etpu_port_math.h:132`) | **Lacuna de calibração e estratégia.** Com os padrões (`engine/calibration.cpp:152-153`), o multispark segue ativo **na marcha lenta** (800 rpm < 1500), também com o motor quente. A MS42 o limita à partida a frio. Custa aquecimento e desgaste de bobina e vela. O adaptador não deve sobrescrever: a decisão de ligar é do motor | Média · [motor OpenEMS]: baixar `mspark_max_rpm_x10` para abaixo da lenta já aproxima o comportamento; o gate por estado e CLT exige mudar o código |
+| **Multispark** (2.2.2.1.4, 2.2.2.2.2): **só em `LV_ES`/`LV_ST`**, CLT < `C_TCO_MAX_MPL`, sem salto de bateria (`LV_VB_JUMP`); carga e pausa calibradas, até depois do PMS, com duração limitada | `engine/engine_calc.cpp:295`: ativo sempre que rpm < `mspark_max_rpm_x10` (teto 1500 rpm, `engine/calibration.h:94`), padrão 2 faíscas extras (`engine/calibration.cpp:153`). Na E83, `mspark_plan` com carga ≥ 3 ms (`firmware/openems_port/etpu_port_math.h:157`) | **Lacuna de calibração e estratégia.** Com os padrões (`engine/calibration.cpp:152-153`), o multispark segue ativo **na marcha lenta** (800 rpm < 1500), também com o motor quente. A MS42 o limita à partida a frio. Custa aquecimento e desgaste de bobina e vela. O adaptador não deve sobrescrever: a decisão de ligar é do motor | Média · [motor OpenEMS]: baixar `mspark_max_rpm_x10` para abaixo da lenta já aproxima o comportamento; o gate por estado e CLT exige mudar o código |
 
 ## 3. Carga e combustível
 
@@ -107,7 +107,7 @@ Quase toda correção dos CHAP_6/7 é condicionada a um desses estados. O OpenEM
 | Altitude `TI_FAC_ALTI` (1.2.3.10) | `fuel_set_baro_bar_x100` `engine/fuel_calc.cpp:473` | Em speed-density o MAP já carrega a altitude. Equivalente | — |
 | Aceleração por TPS `TI_TPS_AE` (1.2.3.6): por CLT, gradiente de TPS e carga, com re-disparo e decaimento | `calc_ae_pw_from_tpsdot` `engine/fuel_calc.cpp:408` | Equivalente na forma | — |
 | Aceleração por carga `TI_MAF_AE` (1.2.3.7) e redução em desaceleração `TI_PUR` (1.2.3.8): filme de parede | X-τ com autocalibração `transient_fuel_xtau_with_autocalib` `engine/xtau_autocalib.cpp:387`; DE (tip-out) dentro de `calc_ae_pw_from_tpsdot` | O OpenEMS modela o filme de forma contínua (X-τ), que é mais geral. **Este é o equivalente real de `TI_PUR`** (não o DFCO, ver §0) | — |
-| Transiente com o injetor aberto (2.2.1.1.5): corta cedo se o tempo cai; estende se sobe; **reabre** se o injetor já fechou, acima de um mínimo | E83: a cada PW novo, `fs_etpu_fuel_update_injection_time` (`firmware/openems_port/etpu_port.cpp:415`). O eTPU FUEL encurta o pulso em curso ou gera um pulso adicional, com `injection_time_minimum` e `off_time_minimum` de 200 µs (`firmware/etpu/e83/etpu_init.c:202-203`) | **Já coberto na E83.** Ponto a conferir na bancada: se o pulso adicional soma o tempo morto, como na MS42 | — · bancada |
+| Transiente com o injetor aberto (2.2.1.1.5): corta cedo se o tempo cai; estende se sobe; **reabre** se o injetor já fechou, acima de um mínimo | E83: a cada PW novo, `fs_etpu_fuel_update_injection_time` (`firmware/openems_port/etpu_port.cpp:419`). O eTPU FUEL encurta o pulso em curso ou gera um pulso adicional, com `injection_time_minimum` e `off_time_minimum` de 200 µs (`firmware/etpu/e83/etpu_init.c:202-203`) | **Já coberto na E83.** Ponto a conferir na bancada: se o pulso adicional soma o tempo morto, como na MS42 | — · bancada |
 | Fase SOI/EOI (2.2.1.1.2): início e fim da injeção programados por ângulo | `calc_eoi_lead_deg` `engine/fuel_calc.cpp:794`: EOI por rpm × CLT | O OpenEMS ancora o **fim** da injeção, como a MS42 faz com EOI | — |
 
 ## 4. Corte de combustível e reativação
@@ -117,8 +117,8 @@ Esta função se espalha por três capítulos: CHAP_5 1.2.5, CHAP_7 1.2.4–1.2.
 | Função MS42 | OpenEMS | Diferença | Prioridade · onde |
 |---|---|---|---|
 | Padrão `INH_SWI_IV` / `PAT_INH_IV` (2.2.1.1.3.1, CHAP_7 1.2.4): o maior pedido entre limite de rotação, velocidade, torque e PUC progressivo vira um padrão de corte aplicado na ordem de ignição | Máscara de 4 bits por cilindro (`ecu_sched_set_inj_inhibit_mask`, `engine/ecu_sched.h:149`); rev-limit corta **tudo** (`limp_gating_update` `engine/limp_gating.cpp:136`, histerese em `:155`) | O OpenEMS não tem corte **parcial de combustível** em padrão | Ver o limitador (§8) e o PUC progressivo (abaixo) |
-| **Corte progressivo e re-umedecimento** (CHAP_7 1.2.4.1): ao entrar em PUC, cortes parciais antes do corte total; ao voltar a PL, religamento parcial por rotação e marcha | Corte total. Na saída, rampa de PW `fuel_decel_cut_ramp_pw` (`engine/fuel_calc.cpp:650`), com retardo de ignição em rampa | Abordagem diferente para o mesmo solavanco. A MS42 dosa o torque por cilindros; o OpenEMS por quantidade e avanço | Baixa · [motor OpenEMS] |
-| **Reativação por cilindro** `TI_ADD_REAC_SCC_[CYL]` (CHAP_7 1.2.5): enquanto o cilindro está cortado, simula o filme que evapora; na volta, injeta um extra (filme + gás residual) que decai por rotação | Na entrada do corte zera o modelo de filme X-τ (`engine/engine_calc.cpp:457`); na saída, rampa **de baixo para cima** | O OpenEMS volta **pobre** de propósito, por conforto. A MS42 volta **rica** no primeiro ciclo para a primeira combustão não falhar. Com o filme zerado, o X-τ reconstrói o filme, mas a rampa reduz a dose | Média · [motor OpenEMS]: medir no motor se há falha na retomada |
+| **Corte progressivo e re-umedecimento** (CHAP_7 1.2.4.1): ao entrar em PUC, cortes parciais antes do corte total; ao voltar a PL, religamento parcial por rotação e marcha | Corte total. Há rampa de PW na saída (`fuel_decel_cut_ramp_pw`, `engine/fuel_calc.cpp:650`) e retardo de desaceleração que a acompanha, **os dois desligados por padrão** (`decel_cut_ramp_ms` = 0, `overrun_spark_retard_deg` = 0) | Com os padrões, o OpenEMS volta do corte em degrau. Com a rampa ligada, dosa por quantidade e avanço; a MS42 dosa por cilindros | Baixa · [motor OpenEMS] |
+| **Reativação por cilindro** `TI_ADD_REAC_SCC_[CYL]` (CHAP_7 1.2.5): enquanto o cilindro está cortado, simula o filme que evapora; na volta, injeta um extra (filme + gás residual) que decai por rotação | Na entrada do corte zera o modelo de filme X-τ (`engine/engine_calc.cpp:457`); na saída, rampa de baixo para cima, se ligada | O OpenEMS não acrescenta combustível na volta: o X-τ reconstrói o filme a partir de zero e a rampa, quando ligada, ainda reduz a dose. A MS42 volta **rica** no primeiro ciclo para a primeira combustão não falhar | Média · [motor OpenEMS]: medir no motor se há falha na retomada |
 | Enriquecimento do catalisador depois do PUC (CHAP_7 1.3.7, "CAT-purge") | Ausente | Repõe o oxigênio armazenado. Só emissões | Baixa · [motor OpenEMS] |
 
 ## 5. Lambda
@@ -139,10 +139,10 @@ Esta função se espalha por três capítulos: CHAP_5 1.2.5, CHAP_7 1.2.4–1.2.
 | Correção dinâmica na lenta `IGA_DYN_COR_IS` (1.2.1) | `calc_idle_spark_correction_x10` `engine/ign_calc.cpp:240` | Equivalente | — |
 | Anti-jerk `IGA_AJ` (1.2.5) | `calc_antijerk_retard_x10` `engine/ign_calc.cpp:52`, mais o surge de transmissão | Equivalente | — |
 | Desaceleração `IGA_PU_PUC` (1.2.6) | `calc_overrun_spark_retard_x10` (`engine/ign_calc.cpp:125`) | Equivalente | — |
-| **Limitação de gradiente do avanço** (1.3.3.x): na saída do corte (`LV_REAC`), na interceptação, com anti-jerk, depois de knock, na transição PL → IS, e geral | Ausente: o avanço calculado vai direto ao agendador (`ign_running_advance_x10` `engine/ign_calc.cpp:120` só trata a lâmpada de ponto) | **Lacuna.** Saltos de avanço viram saltos de torque, por exemplo na volta do corte quando o retardo zera | Média · [motor OpenEMS] |
+| **Limitação de gradiente do avanço** (1.3.3.x): na saída do corte (`LV_REAC`), na interceptação, com anti-jerk, depois de knock, na transição PL → IS, e geral | Ausente: o avanço calculado vai direto ao agendador (`ign_running_advance_x10` `engine/ign_calc.cpp:120` só trata a lâmpada de ponto) | **Lacuna.** Só o retardo de desaceleração tem transição (acompanha a rampa de combustível, quando ligada). Anti-jerk, knock e a passagem para a lenta mudam o avanço sem limite, e saltos de avanço viram saltos de torque | Média · [motor OpenEMS] |
 | Retardo de segurança em transiente `IGA_TRA_KNK` (1.2.4) | Ausente (o anti-jerk retarda no tip-in, com outro objetivo) | Ver §7 | — |
 | Dwell por tensão e rotação (2.2.2.2.1) | `dwell_ms_x10_from_vbatt_rpm` `engine/ign_calc.cpp:302`: tensão × fator de rpm | Equivalente | — |
-| **Watchdog de dwell** proporcional ao dwell pedido (2.2.2.1.3) | OpenEMS: `ecu_sched_dwell_watchdog` `engine/ecu_sched.cpp:863`. E83: vazio (`firmware/openems_port/etpu_port.cpp:664`); o eTPU limita com `dwell_time_max` **fixo em 5 ms** (`firmware/etpu/e83/etpu_init.c:232`) | **Lacuna.** O padrão do OpenEMS a 9 V e 500 rpm pede 4,2 ms × 1,5 = **6,3 ms** (`engine/calibration.cpp:139/149`). O OpenEMS só limita em 8 ms (`kMaxDwellMsX10`, `engine/ign_calc.cpp:302-318`), então os 6,3 ms chegam ao eTPU, acima do teto de 5 ms, justamente na partida com bateria baixa. A AN4907 (seção do SPARK, erro `MAX_DWELL_APPLIED`) diz que, ao atingir `dwell_time_max`, o pulso termina antes do `end_angle`: a faísca saía adiantada, cerca de 1,3 ms (≈4° a 500 rpm). **Resolvido no adaptador** (A1): o teto agora segue o dwell pedido a cada commit. | Feito · [adaptador E83]: `dwell_max_tcr1` (`firmware/openems_port/etpu_port_math.h`), 1,4 × o pedido (o fator do `ecu_sched.cpp` do OpenEMS), folga mínima de 2 ms, limite absoluto de 9 ms |
+| **Watchdog de dwell** proporcional ao dwell pedido (2.2.2.1.3) | OpenEMS: `ecu_sched_dwell_watchdog` `engine/ecu_sched.cpp:863`. E83: a função é vazia (`firmware/openems_port/etpu_port.cpp:669`) e o limite é o `dwell_time_max` do eTPU SPARK, que o adaptador recalcula a cada commit (`dwell_max_tcr1`, `firmware/openems_port/etpu_port_math.h:133`) | **Resolvido (A1).** Antes o teto era fixo (`firmware/etpu/e83/etpu_init.c:232`, hoje só até o 1º commit) e ficava abaixo do dwell de partida com bateria baixa: ao atingi-lo, o SPARK encerra o pulso antes do `end_angle` (AN4907, `MAX_DWELL_APPLIED`), e a faísca saía adiantada | Feito · [adaptador E83]: 1,4 × o pedido (o fator do `ecu_sched.cpp`), folga mínima de 2 ms, limite absoluto de 9 ms. Falta a bancada |
 | Dwell em rotação baixa `LV_LOW_N` (2.2.2.1.2): checa a cada dente se o dwell começa nos dois próximos | eTPU SPARK agenda por ângulo, com a velocidade estimada pelo CRANK | O eTPU recalcula por dente; equivalente `[não verificado em bancada]` | Baixa · [adaptador E83] |
 
 ## 7. Knock
@@ -151,7 +151,7 @@ Na E83, a aquisição é eTPU KNOCK em eTPUA[26..31], que dispara o eQADC (`firm
 
 | Função MS42 | OpenEMS | Diferença | Prioridade · onde |
 |---|---|---|---|
-| Janela, amplificação, ruído e limiar por cilindro (CHAP_2 1.1.2.2.x) | Modo 0 conta amostras acima do limiar; modo 1 (`oem_knock_mode`) normalizado com ruído por cilindro (`knock_cycle_complete` `engine/knock.cpp:225`) | O modo 1 é a forma MS42 | — |
+| Janela, amplificação, ruído e limiar por cilindro (CHAP_2 1.1.2.2.x) | Modo 0 conta amostras acima do limiar; modo 1 (`oem_knock_mode`) normalizado com ruído por cilindro (`knock_cycle_complete` `engine/knock.cpp:225`) | O modo 1 é a forma MS42, mas o padrão é o modo 0 (`oem_knock_mode`, `engine/oem_cal.cpp:23`) | Baixa · [motor OpenEMS] |
 | Retardo por **intensidade** em dois níveis e por rotação; recuperação por rotação (CHAP_6 1.4.2) | Passo fixo de 2° (`kRetardStepX10`, `engine/knock.cpp:35`); recuperação de 0,1° depois de 10 ciclos limpos (`:38/42`) | Sem intensidade e sem dependência de rotação | Média · [motor OpenEMS] |
 | Limite absoluto por ponto de operação e CLT (1.4.1.5) | Teto fixo de 10° (`kRetardMaxX10`, `engine/knock.cpp:36`) | Sem mapa nem CLT | Baixa · [motor OpenEMS] |
 | Limite **relativo** à média dos cilindros `C_IGA_DIF_MAX_MIN_KNK` (1.4.1.4) | Ausente | Evita que um cilindro com sensor ruim divirja demais | Baixa · [motor OpenEMS] |
@@ -177,7 +177,7 @@ A MS42 atua uma válvula ISA. O OpenEMS atua a borboleta eletrônica (`torque_ma
 | Pré-controle `ISAPWM` por CLT, marcha engatada, A/C, aquecimento de catalisador (1.2–1.5) | Piso do integrador mais somas fixas para ventoinha, marcha e A/C (`engine/torque_manager.cpp:657`) | Equivalente simplificado | — |
 | Dashpot `ISAPWM_DHP` (1.6) | Dashpot por curva, com τ (`engine/torque_manager.cpp:698`) | Equivalente | — |
 | Regulador PID com limites de I e D (1.7) | **Só I** no ar, em passos, com banda morta de ±5 rpm (`engine/torque_manager.cpp:657`). A malha rápida é a de ignição (`calc_idle_spark_correction_x10`, `engine/ign_calc.cpp:240`) | O ar não tem P nem D, mas a correção por ignição compensa degraus de carga no curto prazo. Na MS42 o D também entra no PUC (`ISAPWM_D_IS`) | Média · [motor OpenEMS] |
-| **Adaptação** da lenta, gravada (1.8, 1.10) | O integrador parte da abertura de partida a cada start (`engine/torque_manager.cpp:593`) e não é gravado | Cada partida reaprende do zero | Média · [motor OpenEMS]; na E83 depende da NVM |
+| **Adaptação** da lenta, gravada (1.8, 1.10) | O integrador parte da abertura de partida a cada start (`engine/torque_manager.cpp:593`) e não é gravado | Cada partida reaprende do zero | Média · [motor OpenEMS]; na E83 a NVM já existe em código, não testada no chip |
 | Antecipação do A/C: liga a correção de ar **antes** de engatar o compressor (CHAP_9 2, `LV_RLY_ACCOUT_CTRL`) | `torque_idle_set_ac_load` (`engine/torque_manager.cpp:188`) soma ar quando o A/C está ligado; o relé do compressor não é do ECU; na E83 `ac_request_*` é stub | Sem atraso de engate | Baixa · [sem hardware] até a matriz de pinos |
 | Correção por carga elétrica `ISAPWM_EL_LOAD` (1.13) | Ausente | — | Baixa · [motor OpenEMS] |
 
@@ -190,6 +190,48 @@ A MS42 atua uma válvula ISA. O OpenEMS atua a borboleta eletrônica (`torque_ma
 | Coletor variável `LV_VIM` (CHAP_9 3) | Ausente | Só se o motor-alvo tiver | — · [sem hardware] |
 | VANOS (fora deste FR) | `engine/auxiliaries.cpp:327`, malha do came | — | — |
 
+## 10A. Sincronismo virabrequim/came (CHAP_2 1.2.3–1.2.4)
+
+Na E83 o decodificador do OpenEMS (`drv/ckp.cpp`) sai do link e quem sincroniza é o eTPU (CRANK e CAM, AN4907) com o adaptador. A comparação tem três lados.
+
+| Função | MS42 | OpenEMS (STM32) | E83 | Diferença e prioridade · onde |
+|---|---|---|---|---|
+| Aceitação de dente | Exige uma sequência de dentes válidos, por duração e por gradiente entre três dentes, antes de dar o motor como girando | Janela larga sobre o período de referência, mais larga na partida, com rejeição de ruído (`drv/ckp.cpp:315`; o próprio código a alargou para a compressão na partida) | Tempo e dentes ignorados no início, depois janela de aceitação em torno do período anterior (`firmware/etpu/e83/etpu_init.c:142`) | **Lacuna nova (A5).** A meia-largura da janela de dente normal na E83 é de 20% (`win_ratio_normal`, `etpu_init.c:148`), valor herdado do demo da AN4908. É muito mais estreita que a dos outros dois. Na AN4907, um dente perdido por volta é tolerado e o segundo derruba o sincronismo. A variação de rotação na partida de um 4 cilindros pode passar disso · Média · [adaptador E83]: simular e medir antes de mexer |
+| Detecção da falha | Razão entre três dentes, com mínimo **e máximo** | Dente longo em relação à referência, sem máximo. A primeira falha só exige alguns dentes antes; a proteção vem de exigir uma segunda, com a contagem certa, antes do FULL_SYNC (`drv/ckp.cpp:391`) | Teste de três dentes (`gap_ratio`) e janela | Equivalente na E83 · — |
+| Fase de 720° | Pelo **nível** do came na primeira falha: fase completa já na primeira volta sincronizada | Por bordas do came, com duas confirmações coerentes e tolerância de posição; até lá, pré-sincronismo | Uma borda ativa numa volta (`decode_cam_log`, `firmware/openems_port/etpu_port_math.h:214`). Sem saída antes do FULL_SYNC | **Lacuna nova (A6).** Antes da borda a E83 não tem injeção sequencial nem faísca (só o prime, hoje desligado). O nível do came na falha já é amostrado para o prime (`firmware/openems_port/etpu_port.cpp:351`); com came de meia lua ele bastaria para a fase. Ressalva: a AN4907 documenta o `set_sync` em PRE_FULL_SYNC, cerca de uma volta depois da falha; para ganhar essa volta seria preciso chamá-lo antes, o que não está documentado · Média · [adaptador E83], depende do came e de simulação |
+| Fase depois de sincronizado | Registra o dente de cada borda do came para o diagnóstico | Compara o intervalo e a posição de cada borda; came ausente por algumas voltas fecha o sequencial (`drv/ckp.cpp:420`, `:816`) | **Não há conferência.** A fase é decidida uma vez, em PRE_FULL_SYNC; `cmp_confirms` é fixo (`firmware/openems_port/etpu_port.cpp:235`) e a tolerância recebida é guardada e não usada (`:512`) | **Lacuna nova (A4)**, em relação ao OpenEMS (a MS42 também resolve a fase uma só vez, na partida). Se uma borda espúria for a única da volta errada, a fase fica 360° trocada até o próximo stall, com injeção e ignição fora de hora e sem DTC. O adaptador já lê o log do came a cada ciclo e pode conferir a volta e o ângulo · **Alta** · [adaptador E83] |
+| Perda do came | Diagnóstico (fora do alcance) | Volta ao pré-sincronismo | Só conta (`ckp_get_cam_lost_count`); a fase segue pela contagem de dentes | Aceitável, mas junto com a A4 · [adaptador E83] |
+| Falha do virabrequim | Modo de emergência: o motor segue pelo sinal do came (`LV_CRK_ERR_LIH`, 1.2.3–1.2.4), com limite de rotação | Não há modo só com came | Não há | **Lacuna nova (M15).** Sem virabrequim o motor para · Baixa · [motor OpenEMS], e na E83 também eTPU |
+| Motor parado | Por tempo sem dente ou segmento longo | 200 ms sem borda | Dentes fora da janela: o eTPU declara stall | Equivalente ou mais rápido · — |
+
+Não vale para a E83, mas vale para o OpenEMS no STM32: a falha não tem limite superior de duração (Baixa · [motor OpenEMS]).
+
+## 10B. Variáveis de sistema (CHAP_4)
+
+| Função MS42 | OpenEMS | Diferença | Prioridade · onde |
+|---|---|---|---|
+| Gradiente de rotação `N_GRD`, por segmento (1.1.4), usado em várias funções | Não há uma variável geral: o controle de tração (`engine/torque_manager.cpp:206`) e o anti-surge (`calc_driveline_retard_x10`) calculam cada um a sua | É o que falta à saída do corte (M8) | Ver M8 |
+| `TCO` e `TIA` com rejeição de salto implausível (1.5.1, 1.6) | Média de amostras e falha por 3 leituras fora de faixa (`drv/sensors.cpp:333`); sem limite de variação | Um salto dentro da faixa passa pela média | Baixa · [motor OpenEMS] |
+| Valor substituto com sensor em falha (o FR remete ao capítulo de diagnóstico, que não está neste documento: **valores não comparados**) | CLT em falha vira 90 °C, com limp; IAT vira 25 °C, sem limp (`drv/sensors.cpp:929`, `drv/sensors.h:118`, `engine/engine_calc.cpp:266`) | **Lacuna nova (M14).** Sensor de CLT aberto com o motor frio faz a partida usar o multiplicador de motor quente: pode não pegar. Um substituto pela IAT ou um valor frio na partida evitaria | Média · [motor OpenEMS] |
+| `TCO_ST` e `TIA_ST`, temperaturas na partida (1.5.2, 1.6.1) | Ausentes | Entram em M3 e M4 | Ver M3/M4 |
+| Rotação alvo da lenta `N_SP_IS` (1.1.2): CLT, A/C, marcha engatada, aquecimento do catalisador, com limite de variação | Só curva por CLT (`auxiliaries_idle_target_rpm_x10`, `engine/engine_calc.cpp:521`); o A/C soma ar, não rotação | Sem alvo por A/C ou marcha. Faz par com M7 | Baixa · [motor OpenEMS] |
+| Adaptação do batente fechado da borboleta `TPS_AD_MMV_IS` (1.3.1), contínua | Autocalibração dos dois batentes da ETB a cada energização (`engine/etb_autocal.cpp`) | Cobre a borboleta. Não há aprendizado do zero do pedal | — |
+| Limiar de plena carga por rotação `ID_TPS_FL__N_32` (1.3.4) | Sem estado de plena carga | O λ vem da tabela | — |
+| MAF, correção de altitude por MAF, velocidade e relação de marcha | MAP direto; velocidade e marcha por CAN | Não se aplica | — |
+
+## 10C. O que ficou sem linha de comparação
+
+| Seção do FR | Motivo |
+|---|---|
+| CHAP_2 1.1.1, 1.1.5, 1.1.8; CHAP_7 1.3.3 | MAF, sonda de banda estreita, seu aquecedor e temperatura de escape: sem o hardware |
+| CHAP_2 1.1.3–1.1.4, 1.2.1–1.2.2, 1.2.5, 2.1, 2.2.3–2.2.5 | Aquisição de bateria, entradas lógicas, velocidade e saídas auxiliares: dependem da matriz de pinos |
+| CHAP_4 1.1.5 (desvio de rotação da lenta), 1.3.2–1.3.3 (borboleta fechada, gradiente de TPS) | Variáveis de apoio; o OpenEMS calcula o equivalente dentro de cada módulo |
+| CHAP_5 1.4.5–1.4.6, CHAP_6 1.2.3, CHAP_7 1.2.3.3 (aquecimento do catalisador e mistura rica com ar secundário) | Estratégia de emissões; o OpenEMS só tem a correção de ignição por CLT. O ar secundário é hardware ausente |
+| CHAP_7 1.2.3.9 `TI_IS` | Correção de combustível para estabilizar a lenta, sem equivalente. Baixa · [motor OpenEMS] |
+| CHAP_6 1.2.7; CHAP_8 1.12 | Ajuste por ferramenta de calibração |
+| CHAP_8 1.9, 1.14 | Correção do ar da válvula ISA por IAT e por carga do conversor do câmbio automático: não se aplica à borboleta |
+| CHAP_9 4 (canister) e 8 (torque, ASR, câmbio) | Fora do alcance. O modelo de temperatura de escape (8.4) não tem equivalente no OpenEMS e entra na M13 |
+
 ## 11. Resumo: lacunas priorizadas
 
 **O que pode ser feito neste repo, no adaptador E83:**
@@ -198,13 +240,16 @@ A MS42 atua uma válvula ISA. O OpenEMS atua a borboleta eletrônica (`torque_ma
 |---|---|---|---|
 | A1 | ~~`dwell_time_max` fixo em 5 ms abaixo do dwell de partida com bateria baixa (6,3 ms a 9 V e 500 rpm): a faísca saía adiantada~~. **Feito:** teto proporcional ao dwell pedido (1,4×, folga de 2 ms, limite de 9 ms) | §6 | Feita |
 | A2 | Prime: ligar só depois de confirmar na bancada os pads dos injetores, o nível do came e o eMIOS 15 | §2 | Alta (bancada) |
-| A3 | Reset com motor girando: comportamento do sync e do `quick_crank` | §1 | Baixa |
+| A3 | Reset com motor girando: pela leitura do código, não há partida nem prime; falta só confirmar na bancada | §1 | Baixa (bancada) |
+| A4 | **Nova.** Conferir a fase do came depois do FULL_SYNC; hoje uma borda espúria pode deixar a fase 360° trocada sem aviso | §10A | **Alta** |
+| A5 | **Nova.** Janelas de dente do CRANK herdadas do demo, estreitas para a partida | §10A | Média (bancada ou simulação) |
+| A6 | **Nova.** Partida rápida pelo nível do came na falha, em vez de esperar a borda | §10A | Média (depende do came) |
 
 **O que exige mudar o OpenEMS (decisão do usuário):**
 
 | # | Lacuna | Seção | Prioridade |
 |---|---|---|---|
-| M1 | Partida abortada (`LV_ST_ES`): continuar o decaimento e reduzir o prime em partidas repetidas | §1 | **Alta** |
+| M1 | Partida abortada (`LV_ST_ES`): reduzir o prime em partidas repetidas e continuar o decaimento quando ele for ligado | §1 | **Alta** |
 | M2 | Transição partida → marcha sem degrau (`IP_TI_LGRD_AST__TCO`) | §2 | Média |
 | M3 | Pós-partida e decaimento de partida por **ciclos**, e não por tempo; eixo de temperatura da partida `TCO_ST`; ligar `oem_crank_decay` | §2 | Média |
 | M4 | Aquecimento 2D (carga × CLT, com `TCO_ST`) | §3 | Média |
@@ -212,11 +257,13 @@ A MS42 atua uma válvula ISA. O OpenEMS atua a borboleta eletrônica (`torque_ma
 | M6 | Knock: retardo de transiente (`IGA_TRA_KNK`), passo por intensidade e rotação, retardo de segurança com sensor em falha | §7 | Média |
 | M7 | Marcha lenta com P/D e adaptação gravada | §9 | Média |
 | M8 | Saída do DFCO por gradiente de rotação; função de interceptação | §1 | Média |
-| M9 | Reativação rica por cilindro depois do corte (ou medir se a rampa pobre falha) | §4 | Média |
+| M9 | Reativação rica por cilindro depois do corte (ou medir se a retomada falha) | §4 | Média |
 | M10 | Limitador por padrão de injeção, e não por pulo de faísca | §8 | Média |
 | M11 | Corrigir os rótulos "MS42 §" errados e o `TI_PUR` trocado (§0) | §0 | Baixa (higiene) |
 | M12 | Multispark só na partida e a frio (MS42 `LV_ES`/`LV_ST` + `C_TCO_MAX_MPL`). Hoje fica ativo na lenta; calibração imediata: `mspark_max_rpm_x10` | §2 | Média |
-| M13 | Proteção do catalisador `TI_COP`, CAT-purge, limite com veículo parado | §3, §4, §8 | Baixa |
+| M13 | Proteção do catalisador `TI_COP` (e o modelo de temperatura de escape), CAT-purge, limite com veículo parado | §3, §4, §8, §10C | Baixa |
+| M14 | **Nova.** Substituto de CLT em falha que não impeça a partida a frio | §10B | Média |
+| M15 | **Nova.** Modo de emergência pelo came com o virabrequim em falha | §10A | Baixa |
 
 **Onde o OpenEMS é igual ou melhor:**
 - tempo morto, ΔP e pulso pequeno;
@@ -224,7 +271,7 @@ A MS42 atua uma válvula ISA. O OpenEMS atua a borboleta eletrônica (`torque_ma
 - LTFT em mapa (multiplicativo e aditivo);
 - gates do DFCO por MAP e marcha;
 - proteções de óleo, trilho e duty do injetor;
-- ruído de knock normalizado por cilindro (modo 1);
+- ruído de knock normalizado por cilindro (modo 1, desligado por padrão);
 - dwell 2D;
 - dashpot.
 
