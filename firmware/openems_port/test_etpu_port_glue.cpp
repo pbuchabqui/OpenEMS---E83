@@ -39,6 +39,7 @@ uint64_t tb = 0u;
 int set_sync_calls = 0;
 uint32_t set_sync_adj = 0u;
 int clear_flag_calls = 0;
+int get_states_calls = 0;
 e83_isr_t isr_by_src[256];
 uint32_t prio_by_src[256];
 e83_isr_t isr = nullptr;  // CRANK (fonte 68)
@@ -88,6 +89,7 @@ struct single_spark_config_t single_spark_config[1] = {};
 struct spark_config_t spark_config = {};
 
 uint32_t fs_etpu_crank_get_states(struct crank_instance_t*, struct crank_states_t* s) {
+    ++fake::get_states_calls;
     s->state = fake::crank.state;
     s->eng_pos_state = fake::crank.eng_pos;
     s->tooth_counter_gap = fake::crank.counter_gap;
@@ -99,6 +101,7 @@ uint32_t fs_etpu_crank_get_states(struct crank_instance_t*, struct crank_states_
     return FS_ETPU_ERROR_NONE;
 }
 uint32_t fs_etpu_cam_get_states(struct cam_instance_t*, struct cam_states_t* s) {
+    ++fake::get_states_calls;
     s->log_count = fake::cam.count;
     s->log_idx = fake::cam.idx;
     s->error = fake::cam.err;
@@ -213,6 +216,23 @@ static std::vector<fake::Ev> ev_prime_off(uint8_t mask) {
 int main() {
     ems::engine::cfg::g_eng_cfg.trigger_tooth0_engine_deg = 636u;   // dente 0 a 636 graus = TCR2 10600
 
+    // Antes do ECU_Hardware_Init (o main pula ele sem clock e o laco segue): nada toca o eTPU nem os pads.
+    {
+        fake::crank = {7u, FS_ETPU_ENG_POS_FULL_SYNC, 5u, 5u, FS_ETPU_CRANK_ERR_STALL, 40000u, 40000u};
+        const ems::drv::CkpSnapshot s0 = ems::drv::ckp_snapshot();
+        EXPECT_EQ(static_cast<int>(s0.state), static_cast<int>(SyncState::WAIT_GAP));
+        commit(100, 62500u, 125000u);
+        EXPECT_EQ(ems::drv::ckp_stall_poll(0u), false);
+        EXPECT_EQ(ems::drv::ckp_crank_active(0u), false);
+        ecu_sched_on_stall();
+        ecu_sched_fire_prime_pulse(4000u);
+        EXPECT_EQ(fake::get_states_calls, 0);
+        EXPECT_EQ(fake::sum(fake::fuel_cfg_calls) + fake::sum(fake::spark_calls), 0);
+        EXPECT_EQ(fake::ev.size(), 0u);
+        EXPECT_EQ(prime_diag().refused, 1u);
+        fake::crank = {};
+    }
+
     // Partida do hardware: IRQ do CRANK na fonte 68; pads dos injetores no eTPU (GPDO = 0 antes do PCR), eMIOS a
     // 1 us por tick (GPREN, GPRE = 79) e IRQ do eMIOS 15 na fonte 66, acima do CRANK.
     ECU_Hardware_Init();
@@ -271,7 +291,7 @@ int main() {
     fake::ev.clear();
     ecu_sched_fire_prime_pulse(12000u);
     EXPECT_EQ(fake::ev.size(), 0u);
-    EXPECT_EQ(prime_diag().refused, 1u);
+    EXPECT_EQ(prime_diag().refused, 2u);
     // IRQ do eMIOS: para o canal, e por pad GPDO = 0 antes de devolver ao eTPU.
     fake::ev.clear();
     emios_isr();

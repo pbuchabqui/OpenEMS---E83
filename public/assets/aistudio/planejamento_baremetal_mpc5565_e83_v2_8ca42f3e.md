@@ -576,9 +576,9 @@ Nesta etapa, a lógica de controle do seu projeto STM32 é conectada aos perifé
     - Prime: conferir que a matriz de pinos não usa o eMIOS 15. Os drivers futuros do eMIOS têm de manter o GPRE em 1 µs por tick.
     - ~~O port do `main` tem de chamar `ecu_sched_watchdog_poll` do tick de 1 ms~~: feito no `main_e83.cpp` (`e83_tick_hook`).
   - **Tamanho.** Com o adaptador e o prime, o teste de link dá Flash 180.756 B (8%) e RAM 41.928 B (56% dos 72 KB fora a pilha). São 100 mnemônicos, todos do e200z6. Os stubs ficam só com as 62 funções de HAL e as 4 variáveis do `main`.
-- **Porte do `main` (2026-12-21):** `firmware/openems_main/main_e83.cpp`, cópia do `src/main_stm32.cpp` do commit fixado, com a mesma ordem de inicialização e os mesmos slots do laço (2/10/20/50/100/500 ms, transporte e ETB a 2 ms). **Compilado e linkado, NÃO executável:** a HAL do chip ainda é stub que reinicia o chip, e o primeiro que o boot alcança é o `aux_gpio_pins_safe_early` (passo 1a).
+- **Porte do `main` (2026-12-21):** `firmware/openems_main/main_e83.cpp`, cópia do `src/main_stm32.cpp` do commit fixado, com a mesma ordem de inicialização e os mesmos slots do laço (2/10/20/50/100/500 ms, transporte e ETB a 2 ms). **Compilado e linkado, NÃO executável:** a HAL do chip ainda é stub que reinicia o chip, e o primeiro que o boot alcança é o `etb_driver_pins_safe_early` (passo 1a).
   - **Desvios, marcados com `E83:` no código:**
-    - Clock pelo `e83_clock_init` + `e83_flash_biu_init`. Sem lock do FMPLL, segue como o STM32 sem PLL: sem eTPU (`ECU_Hardware_Init` só com o clock bom), DTC `CLOCK_FAULT`, e `millis()` errado (TB no clock do reset).
+    - Clock pelo `e83_clock_init` + `e83_flash_biu_init`. Sem lock do FMPLL, segue sem eTPU (`ECU_Hardware_Init` só com o clock bom), com DTC `CLOCK_FAULT` e `millis()` errado (TB no clock do reset). Diferente do STM32, onde o agendador sempre sobe: aqui o adaptador não toca o eTPU sem `e83_etpu_init` OK (`s_etpu_ready`; os `cpba` seriam 0 e o `get_states` escreveria perto do endereço 0). O laço lê SEEK e não escreve saída.
     - `e83_timebase_init` + `e83_irq_enable` no lugar do SysTick e do `cpsie i`.
     - `e83_tick_hook` (1 ms, `MSR[EE] = 0`) chama `ecu_sched_watchdog_poll`, como o `ecu_sched_systick_hook` do STM32.
     - Removidos por não existirem na E83: LED, USB CDC e a espera de 300 ms, `tim5_ic_init`, `out_oc_hw_init`, `nvm_boot_first_op` (errata do STM32), `cs_prof_init`, NVIC, SD e datalog.
@@ -588,4 +588,4 @@ Nesta etapa, a lógica de controle do seu projeto STM32 é conectada aos perifé
   - **No `main`:** `system_clock_ok` (real: resultado do `e83_clock_init`), `iwdg_kick`, `g_flash_write_faults` e `g_dbg_rev_limit_*`.
   - **Stubs:** 76 funções de HAL (eram 62): entraram UART (7), `adc_idle_poll`, NVM adaptativa (3), `flex_fuel_init`, `ac_request_init`/`ac_request_poll` e `etb_driver_pins_safe_early`; saiu `system_clock_ok`.
   - **Guarda:** o `link_openems.sh` reprova se o `main_e83.cpp` mencionar `stm32h562` (headers de registrador do STM32 compilariam sem `TARGET_STM32H562`). O `.init_array` continua vazio; o `crt0.S` já o percorre.
-  - **Tamanho:** Flash 185.716 B (8%), RAM 42.488 B (57% dos 72 KB fora a pilha).
+  - **Tamanho:** Flash 186.740 B (8%), RAM 42.496 B (57% dos 72 KB fora a pilha).

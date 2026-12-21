@@ -2,13 +2,13 @@
 // OpenEMS na E83 (MPC5565, e200z6 a 80 MHz): porte do src/main_stm32.cpp do commit fixado em
 // firmware/openems_link/OPENEMS_COMMIT. NAO EXECUTAVEL AINDA: compilado e linkado (link_openems.sh), mas a HAL
 // do chip (ADC, CAN, NVM, PWM, GPIO auxiliar, UART) ainda e stub que reinicia o chip (e83_openems_stubs.cpp).
-// No chip, o primeiro stub alcancado e o aux_gpio_pins_safe_early (passo 1a).
+// No chip, o primeiro stub alcancado e o etb_driver_pins_safe_early (passo 1a).
 //
 // Mesma ordem de inicializacao e mesmos slots do laco (2/10/20/50/100/500 ms, comms e ETB a 2 ms) do original.
 // Desvios, todos marcados com "E83:" no codigo:
 //   - Clock: e83_clock_init (FMPLL a 80 MHz) + e83_flash_biu_init no lugar do system_stm32_init. Sem lock, segue
-//     como o STM32 sem PLL: sem eTPU (sem sincronismo, nenhuma saida) e com DTC CLOCK_FAULT. millis() fica errado
-//     nesse caso (o TB conta no clock do reset).
+//     como o STM32 sem PLL: sem eTPU (sem sincronismo, nenhuma saida) e com DTC CLOCK_FAULT. O adaptador nao toca
+//     o eTPU sem o e83_etpu_init (s_etpu_ready). millis() fica errado nesse caso (o TB conta no clock do reset).
 //   - Base de tempo: e83_timebase_init (DEC a 1 ms) e e83_irq_enable no lugar do SysTick e do "cpsie i".
 //   - Tick de 1 ms (e83_tick_hook) chama ecu_sched_watchdog_poll, como o ecu_sched_systick_hook do STM32: a
 //     retaguarda do prime roda mesmo com o laco parado.

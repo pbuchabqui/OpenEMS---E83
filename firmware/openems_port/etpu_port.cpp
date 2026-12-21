@@ -147,6 +147,11 @@ volatile uint8_t s_cycle_samples = 0u;
 volatile uint32_t s_instant_rpm_x10 = 0u;
 ems::drv::CkpIsrDiag s_isr_diag = {0u, 0u, 0u, 0u};
 int32_t s_etpu_init_err = -1;    // -1 = ECU_Hardware_Init nao rodou
+// eTPU com microcodigo e parametros alocados (e83_etpu_init OK). Sem isso os cpba das instancias sao 0: o
+// get_states (que zera flags na RAM de parametros) escreveria perto do endereco 0 e o fuel/spark_config mandaria
+// HSR a um eTPU vazio. O main pula o ECU_Hardware_Init sem clock, e o laco continua chamando o adaptador.
+// Depois de -2/-3 o eTPU vale (parado ou sem IRQ), e ler e seguro.
+bool s_etpu_ready = false;
 
 // ---- saidas ----
 struct Applied {
@@ -270,6 +275,7 @@ void emios_prime_isr() {
 
 // Le CRANK e CAM (acumulando erros) e atualiza os contadores de atividade. Chamar com MSR[EE] = 0.
 void refresh() noexcept {
+    if (!s_etpu_ready) { return; }  // g_crank fica zerado = SEEK
     fs_etpu_crank_get_states(&crank_instance, &g_crank);
     fs_etpu_cam_get_states(&cam_instance, &g_cam);
     if ((g_crank.error & FS_ETPU_CRANK_ERR_STALL) != 0u) { s_stall_latched = true; }
@@ -385,6 +391,7 @@ bool synced() noexcept { return g_crank.eng_pos_state == kEngPosFull; }
 // Reescreve FUEL e SPARK de cada cilindro so quando algo mudou. HSR ocupado (FS_ETPU_ERROR_TIMING): o valor
 // fica pendente e vai no proximo commit. So no contexto do laco.
 void apply_outputs(bool force_off) noexcept {
+    if (!s_etpu_ready) { return; }
     const uint32_t msr = e83_irq_save();
     refresh();
     const bool on = synced() && !force_off;
@@ -569,6 +576,7 @@ extern "C" {
 void ECU_Hardware_Init(void) {
     s_etpu_init_err = e83_etpu_init();
     if (s_etpu_init_err != 0) { return; }
+    s_etpu_ready = true;
     if (e83_intc_install(ETPU_A_INTC_SOURCE(ETPU_CH_CRANK), crank_isr, kCrankIrqPriority) != E83_INTC_OK) {
         s_etpu_init_err = -2;
         return;
@@ -600,12 +608,16 @@ void ecu_sched_on_stall(void) {
 // O eTPU limita o dwell (dwell_time_max) e termina a injecao sozinho. So o prime segura um injetor por software:
 // se o IRQ do eMIOS nao vier, fecha aqui 1 ms depois do previsto. O port do main chama isto do tick de 1 ms
 // (e83_tick_hook), como o STM32 do SysTick.
+// Dois chamadores (tick de 1 ms e laco de 2 ms): checagem, fechamento e contagem numa so secao critica, e so
+// conta se havia prime aberto (o IRQ do eMIOS pode ter fechado entre a checagem e o prime_end).
 void ecu_sched_watchdog_poll(void) {
     if (s_prime_active == 0u) { return; }
-    if (static_cast<int32_t>(ems::hal::engine_ticks() - s_prime_deadline) >= 0) {
+    const uint32_t msr = e83_irq_save();
+    if (s_prime_active != 0u && static_cast<int32_t>(ems::hal::engine_ticks() - s_prime_deadline) >= 0) {
         prime_end();
         ++s_prime_backstop;
     }
+    e83_irq_restore(msr);
 }
 
 void ecu_sched_commit_calibration_pair_x10(int32_t advance_x10, uint32_t dwell_ticks, uint32_t inj_pw_ticks,
@@ -687,6 +699,10 @@ void ecu_sched_fire_prime_pulse(uint32_t pw_us) {
     if (pw_us == 0u) { return; }
     if (!kInjPadsVerified) {
         ++s_skipped_bench_pulses;
+        return;
+    }
+    if (!s_etpu_ready) {
+        ++s_prime_refused;
         return;
     }
     if (pw_us > kPrimeMaxUs) { pw_us = kPrimeMaxUs; }
