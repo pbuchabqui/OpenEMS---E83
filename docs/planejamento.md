@@ -14,6 +14,7 @@ Este arquivo só aponta para ele e lista o estado. Não copie decisões para cá
 - HAL do FMPLL (80 MHz) e do `FLASH_BIUCR` (escrita a partir da SRAM).
 - INTC (tabela de ISRs na SRAM, registro em tempo de execução) e base de tempo (tick pelo decrementer, `millis()`/`micros()` pelo TB).
 - `firmware/mpc5565/check.sh` cobre tudo isso.
+- Teste de link do OpenEMS (commit fixo, stubs no lugar da HAL): `firmware/openems_link/link_openems.sh`, com `OPENEMS_DIR`. Flash 173 KB, RAM 41,6 KB; não executável.
 
 ## Pendente (depende da bancada)
 
@@ -23,7 +24,8 @@ Este arquivo só aponta para ele e lista o estado. Não copie decisões para cá
 
 ## Próximo no firmware
 
-- Linkar a lógica de motor do OpenEMS na E83 atrás de uma interface de HAL (stubs onde falta driver).
+- Adaptador eTPU do agendador/CKP: o contrato de 69 símbolos listado no plano (Artefatos, teste de link).
+- Porte do `main` (inicialização e laço de 2/10/100 ms do `main_stm32.cpp`).
 - SIU e eQADC após a matriz de pinos.
 
 ---

@@ -1,0 +1,108 @@
+#!/bin/bash
+# Teste de LINK da logica de motor do OpenEMS na E83 (MPC5565). NAO gera firmware executavel.
+#
+# Compila os fontes de engine/drv/app do OpenEMS (os mesmos 40 da passada 1 do tools/mpc5674_check.sh do OpenEMS:
+# ENGINE_SRC + DRV_SRC + APP_SRC do Makefile, menos o backend TIM5 ecu_sched.cpp e ckp.cpp) com as flags da E83 e
+# linka com o crt0 + HAL da E83 + eTPU + stubs (e83_openems_stubs.cpp, que reiniciam o chip se rodarem). Mede
+# Flash e RAM contra 2 MB e 80 KB e audita as instrucoes contra o e200z6 (mesma auditoria do check.sh).
+#
+# O OpenEMS vem de um commit fixo (OPENEMS_COMMIT), extraido com git archive: edicoes nao commitadas no repo do
+# OpenEMS nao entram, e o repo dele nao e tocado.
+#
+# Uso:  OPENEMS_DIR=/caminho/do/OpenEMS firmware/openems_link/link_openems.sh
+#       (OPENEMS_COMMIT=<hash> troca o commit fixo; BUILD_DIR troca a pasta de saida, padrao /tmp/e83-build)
+# Sem OPENEMS_DIR, FALHA: um verde sem verificar nada nao vale. O check.sh da E83 nao depende deste script.
+set -u
+cd "$(dirname "$0")"
+HERE=$(pwd)
+MPC="$HERE/../mpc5565"
+COMMIT=${OPENEMS_COMMIT:-$(cat OPENEMS_COMMIT)}
+[ -n "${OPENEMS_DIR:-}" ] || { echo "link-openems: OPENEMS_DIR nao definido, NADA foi verificado"; exit 1; }
+git -C "$OPENEMS_DIR" cat-file -e "$COMMIT^{commit}" 2>/dev/null \
+    || { echo "link-openems: commit $COMMIT nao existe em $OPENEMS_DIR"; exit 1; }
+CC=${CC_PPC:-powerpc-linux-gnu-gcc-13}
+CXX=${CXX_PPC:-powerpc-linux-gnu-g++-13}
+OBJDUMP=${OBJDUMP_PPC:-powerpc-linux-gnu-objdump}
+NM=${NM_PPC:-powerpc-linux-gnu-nm}
+for t in "$CC" "$CXX"; do command -v "$t" > /dev/null || { echo "link-openems: $t ausente, NADA foi verificado"; exit 1; }; done
+OUT=${BUILD_DIR:-/tmp/e83-build}/openems_link
+rm -rf "$OUT"; mkdir -p "$OUT/oe" "$OUT/obj"
+fail=0
+bad() { echo "link-openems: FALHA: $*"; fail=1; }
+
+git -C "$OPENEMS_DIR" archive "$COMMIT" | tar -x -C "$OUT/oe" || { echo "link-openems: git archive falhou"; exit 1; }
+OE="$OUT/oe"
+# Listas de fontes do Makefile do proprio commit (como o mpc5674_check.sh), sem o backend TIM5.
+SYNC_SRCS="src/engine/ecu_sched.cpp src/drv/ckp.cpp"
+all=$(make -C "$OE" --no-print-directory -s --eval='pp: ; @echo $(ENGINE_SRC) $(DRV_SRC) $(APP_SRC)' pp 2>/dev/null \
+      | tail -1 | tr ' ' '\n' | grep .)
+for y in $SYNC_SRCS; do echo "$all" | grep -qx "$y" || bad "$y nao esta nas listas do Makefile (lista desatualizada)"; done
+srcs=$(echo "$all" | grep -v -x -e src/engine/ecu_sched.cpp -e src/drv/ckp.cpp)
+
+# Flags da E83 (check.sh) + as de C++ do mpc5674_check.sh, sem define de alvo (sem TARGET_STM32H562 nem
+# EMS_HOST_TEST): um arquivo que alcance registradores do STM32 nao compila. -msdata=none e -fno-pic: o crt0 deixa
+# r2 = r13 = 0, e o linker barra .got2/PLT.
+ARCH="-mcpu=8548 -msoft-float -msdata=none -ffreestanding -fno-pic -O2 -g0"
+CXXFL="$ARCH -std=c++17 -Wall -Wextra -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit \
+-ffunction-sections -fdata-sections -I$OE/src -DNDEBUG -DEMS_BOARD_VGT6 -DEMS_TUNING_CAN=1"
+XTAL=8000000   # so para compilar: o cristal da E83 ainda nao foi medido (clock.h)
+CFL="$ARCH -std=c99 -Wall -Wextra -Werror -I$MPC -DE83_XTAL_HZ=$XTAL"
+
+objs=""
+n=0
+for s in $srcs; do
+    o="$OUT/obj/$(echo "$s" | tr / _).o"
+    "$CXX" $CXXFL -c "$OE/$s" -o "$o" 2> "$o.err" || { bad "$s nao compila: $(grep -m1 error "$o.err")"; continue; }
+    objs="$objs $o"; n=$((n + 1))
+done
+echo "link-openems: OpenEMS $COMMIT: $n fontes de engine/drv/app compilados (backend TIM5 fora: $SYNC_SRCS)"
+"$CXX" $CXXFL -Werror -c e83_openems_stubs.cpp -o "$OUT/obj/stubs.o" || bad "e83_openems_stubs.cpp nao compila"
+
+# E83: crt0, runtime, HAL e eTPU (mesmos fontes do check.sh).
+"$CC" $ARCH -Wa,-mregnames -x assembler-with-cpp -I"$MPC" -c "$MPC/crt0.S" -o "$OUT/obj/crt0.o" || bad "crt0.S"
+"$CC" $ARCH -std=c99 -Wall -Wextra -Werror -fno-builtin -fno-tree-loop-distribute-patterns -c "$MPC/rt.c" -o "$OUT/obj/rt.o" || bad "rt.c"
+for n in clock flash_biu intc timebase; do "$CC" $CFL -c "$MPC/$n.c" -o "$OUT/obj/$n.o" || bad "$n.c"; done
+E="$OUT/etpu"; mkdir -p "$E"
+cp ../etpu/lib/*.c ../etpu/lib/*.h ../etpu/e83/etpu_init.c "$E/"
+for n in etpu_util etpu_crank etpu_cam etpu_fuel etpu_spark etpu_knock etpu_init; do
+    "$CC" $CFL -Wno-error=cpp -I"$E" -I../etpu1 -c "$E/$n.c" -o "$E/$n.o" 2> "$E/$n.err" || bad "$n.c: $(grep -m1 error "$E/$n.err")"
+done
+"$CC" $CFL -c e83_link_main.c -o "$OUT/obj/main.o" || bad "e83_link_main.c"
+[ "$fail" = 0 ] || exit 1
+
+# Link SEM --gc-sections: tudo entra (pior caso de tamanho) e todo simbolo tem de resolver.
+"$CC" $ARCH -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none -Wl,--orphan-handling=error \
+    -T "$MPC/mpc5565_e83.ld" -Wl,--no-undefined -Wl,-Map,"$OUT/e83_openems.map" \
+    "$OUT/obj/crt0.o" "$OUT/obj/rt.o" "$OUT/obj/clock.o" "$OUT/obj/flash_biu.o" "$OUT/obj/intc.o" "$OUT/obj/timebase.o" \
+    "$E"/etpu_*.o "$OUT/obj/main.o" "$OUT/obj/stubs.o" $objs -lgcc -o "$OUT/e83_openems.elf" 2> "$OUT/link.err" \
+    || { bad "link: $(grep -m5 -E 'error|undefined|ASSERT|orphan|overflow' "$OUT/link.err" | tr '\n' ' ')"; exit 1; }
+
+u=$("$NM" -u "$OUT/e83_openems.elf"); [ -z "$u" ] || bad "indefinidos: $u"
+# Runtime C++ que nao deve aparecer (as flags acima o evitam; codigo de runtime escrito a mao nao entra).
+"$NM" "$OUT/e83_openems.elf" | grep -E '__cxa_|__dso_handle|_Unwind' && bad "runtime C++ (__cxa_*/_Unwind) no link"
+"$OBJDUMP" -h "$OUT/e83_openems.elf" | grep -E '\.(fini_array|got2?|plt|eh_frame)' && bad "secao .fini_array/.got/.plt/.eh_frame no ELF"
+
+# Auditoria de instrucoes e SPRs: a mesma do check.sh (lista de mnemonicos do e200z6 e SPRs conferidos).
+grep -v '^#' "$MPC/e200z6_mnemonics.txt" | sort -u > "$OUT/z6.txt"
+"$OBJDUMP" -d -M raw "$OUT/e83_openems.elf" \
+    | awk -F'\t' 'NF >= 3 { split($3, a, " "); m = a[1]; if (m == "" || m == ".long") next;
+                            if (m == "sync" && $2 ~ /^7c 00 04 ac/) m = "msync"; print m }' | sort -u > "$OUT/mnem.txt"
+fora=$(comm -23 "$OUT/mnem.txt" "$OUT/z6.txt" | tr '\n' ' ')
+[ -z "$fora" ] || bad "mnemonicos fora da Tabela 3-9 do e200z6: $fora"
+ok_spr=$(awk -F'"' '/^ok_spr=/ { print $2 }' "$MPC/check.sh")
+[ -n "$ok_spr" ] || bad "lista ok_spr nao lida do check.sh"
+for s in $("$OBJDUMP" -d -M raw --no-show-raw-insn "$OUT/e83_openems.elf" \
+           | awk -F'\t' 'NF >= 2 { split($2, a, " "); if (a[1] != "mtspr" && a[1] != "mfspr") next;
+                                   split(a[2], o, ","); print (a[1] == "mtspr") ? o[1] : o[2] }' | sort -un); do
+    case " $ok_spr " in *" $s "*) ;; *) bad "SPR $s nao esta na lista conferida do e200z6" ;; esac
+done
+
+# Tamanhos: Flash = secoes carregadas da Flash (imagem da .data inclusa); RAM = .data + .bss contra 80 KB - pilha.
+sz() { "$OBJDUMP" -h "$OUT/e83_openems.elf" | awk -v s="$1" '$2 == s { print $3 }'; }
+flash=0; for s in .rchw .vectors .text .rodata .init_array .data; do h=$(sz $s); flash=$((flash + 16#${h:-0})); done
+ram=$((16#$(sz .data) + 16#$(sz .bss)))
+echo "link-openems: $(wc -l < "$OUT/mnem.txt") mnemonicos distintos, todos do e200z6: $([ -z "$fora" ] && echo sim || echo NAO)"
+echo "link-openems: Flash $flash B de $((2 * 1024 * 1024 - 64)) B ($((flash * 100 / (2 * 1024 * 1024)))%); RAM .data+.bss $ram B de $((80 * 1024 - 8 * 1024)) B fora a pilha de 8 KB ($((ram * 100 / (72 * 1024)))%)"
+echo "link-openems: $OUT/e83_openems.elf (mapa em $OUT/e83_openems.map)"
+[ "$fail" = 0 ] && echo "link-openems: OK (link e auditoria; stubs no lugar da HAL e do agendador, NAO executavel)"
+exit $fail

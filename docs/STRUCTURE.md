@@ -9,6 +9,7 @@ OpenEMS---E83/
 │   └── planejamento.md
 ├── firmware/
 │   ├── mpc5565/          # boot, clock, flash, INTC, base de tempo, linker, check.sh
+│   ├── openems_link/     # teste de link do OpenEMS (commit fixo) com stubs
 │   ├── etpu1/            # headers gerados AN4907 (DO NOT EDIT)
 │   └── etpu/
 │       ├── ORIGEM.txt
