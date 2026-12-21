@@ -86,7 +86,6 @@ struct spark_instance_t spark_3_instance = {ETPU_CH_SPARK_3, 0, 0, 0, g_dummy_cp
 struct spark_instance_t spark_4_instance = {ETPU_CH_SPARK_4, 0, 0, 0, g_dummy_cpba, g_dummy_cpba};
 struct single_spark_config_t single_spark_config[1] = {};
 struct spark_config_t spark_config = {};
-volatile uint32_t g_cycle_schedule_drop_count = 0u;
 
 uint32_t fs_etpu_crank_get_states(struct crank_instance_t*, struct crank_states_t* s) {
     s->state = fake::crank.state;

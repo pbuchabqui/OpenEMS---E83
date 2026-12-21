@@ -162,6 +162,7 @@ Applied s_fuel_applied[4];
 Applied s_spark_applied[4];
 uint8_t s_inj_inhibit = 0u;
 uint8_t s_ign_inhibit = 0u;
+uint8_t s_presync_inj_auto = 0u;       // guardado: o eTPU nao tem modo pre-sincronismo
 uint8_t s_mspark_count = 0u;           // pedido do OpenEMS (0..3)
 uint32_t s_mspark_inter_dwell = 0u;    // ticks do agendador
 uint32_t s_mspark_atdc_deg = 18u;
@@ -641,6 +642,15 @@ void ecu_sched_set_mspark(uint8_t count, uint32_t inter_dwell_ticks, uint32_t at
     s_mspark_inter_dwell = inter_dwell_ticks;
     s_mspark_atdc_deg = atdc_limit_deg == 0u ? 18u : atdc_limit_deg;
 }
+// So o main usa (boot: pulso 0 antes de qualquer commit). Vale no proximo apply_outputs, como o commit.
+void ecu_sched_set_inj_pw_ticks(uint32_t pw_ticks) {
+    if (!s_pw_locked) { si::g_inj_pw_ticks = pw_ticks; }
+}
+void ecu_sched_set_presync_inj_auto(uint8_t on) { s_presync_inj_auto = on != 0u ? 1u : 0u; }
+// Retaguardas do laco de 2 ms do main. O dwell e limitado no proprio eTPU (dwell_time_max); o unico injetor
+// segurado por software e o do prime.
+void ecu_sched_dwell_watchdog(void) {}
+void ecu_sched_inj_watchdog(void) { ecu_sched_watchdog_poll(); }
 void ecu_sched_set_inj_inhibit_mask(uint8_t mask) { s_inj_inhibit = static_cast<uint8_t>(mask & 0x0Fu); }
 uint8_t ecu_sched_get_inj_inhibit_mask(void) { return s_inj_inhibit; }
 void ecu_sched_set_ign_inhibit_mask(uint8_t mask) { s_ign_inhibit = static_cast<uint8_t>(mask & 0x0Fu); }
@@ -755,6 +765,12 @@ void ecu_sched_get_angle_trace(uint32_t* gap_ts, uint8_t* ring_idx, EcuSchedTsSa
 void ecu_sched_get_pin_counts_u32x24(uint32_t out[24]) {
     for (uint8_t i = 0u; i < 24u; ++i) { out[i] = 0u; }
 }
+// Contadores do agendador por software (ecu_sched.cpp, fora do build): no eTPU nao ha fila, evento atrasado nem
+// clamp; ficam em zero (o main os mostra na UI).
+volatile uint32_t g_late_event_count;
+volatile uint32_t g_calibration_clamp_count;
+volatile uint32_t g_cycle_schedule_drop_count;
+
 void ecu_sched_get_diag_snapshot(EcuSchedDiagSnapshot* out) {
     if (out == nullptr) { return; }
     *out = EcuSchedDiagSnapshot{};

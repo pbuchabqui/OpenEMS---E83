@@ -14,8 +14,9 @@ Este arquivo só aponta para ele e lista o estado. Não copie decisões para cá
 - HAL do FMPLL (80 MHz) e do `FLASH_BIUCR` (escrita a partir da SRAM).
 - INTC (tabela de ISRs na SRAM, registro em tempo de execução) e base de tempo (tick pelo decrementer, `millis()`/`micros()` pelo TB).
 - `firmware/mpc5565/check.sh` cobre tudo isso.
-- Teste de link do OpenEMS (commit fixo, stubs no lugar da HAL): `firmware/openems_link/link_openems.sh`, com `OPENEMS_DIR`. Flash 180 KB, RAM 41,9 KB; não executável.
+- Teste de link do OpenEMS (commit fixo, stubs no lugar da HAL): `firmware/openems_link/link_openems.sh`, com `OPENEMS_DIR`. Flash 186 KB, RAM 42,5 KB; não executável.
 - Adaptador eTPU do agendador/CKP do OpenEMS: `firmware/openems_port/` (compilado e linkado; camada pura com teste de host; nunca rodou).
+- `main` do OpenEMS portado: `firmware/openems_main/main_e83.cpp` (linkado; não executável até os drivers de HAL).
 
 ## Pendente (depende da bancada)
 

@@ -11,6 +11,7 @@ OpenEMS---E83/
 │   ├── mpc5565/          # boot, clock, flash, INTC, base de tempo, linker, check.sh
 │   ├── openems_link/     # teste de link do OpenEMS (commit fixo) com stubs
 │   ├── openems_port/     # adaptador eTPU do agendador/CKP do OpenEMS
+│   ├── openems_main/     # main do OpenEMS portado (linkado, não executável)
 │   ├── etpu1/            # headers gerados AN4907 (DO NOT EDIT)
 │   └── etpu/
 │       ├── ORIGEM.txt

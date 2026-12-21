@@ -515,9 +515,9 @@ Nesta etapa, a lógica de controle do seu projeto STM32 é conectada aos perifé
     1. **Já fornecido pela E83:** `millis` (`timebase.c`), `memcpy`/`memset` (`rt.c`) e `__divdi3`/`__udivdi3` (libgcc).
     2. **HAL do chip em stub, 62 funções:** ADC (10), CAN (7), NVM (15), SD (5), PWM `tim4`/`tim12` (4), GPIO auxiliar (4), ETB (5) e EWG (4), flex fuel (2), sistema/cache (6: `system_clock_ok`, `chip_idcode`, `icache_*`). São os drivers da E83 a escrever.
     3. **Contrato do adaptador eTPU, 69 símbolos:** os 67 do agendador/CKP (24 funções `ecu_sched_*`, 11 `ckp_*`, 23 variáveis de diagnóstico do CKP e 9 de `sched_internal`) mais `engine_ticks` e `tim5_ic_set_capture_polarity`. É o próximo trabalho de verdade: ligar CRANK/CAM/FUEL/SPARK do eTPU à interface que o `engine` espera.
-    4. **Cola do `main`, 4 variáveis** que o `main_stm32.cpp` define (`g_cycle_schedule_drop_count` e `g_dbg_rev_limit_*`).
+    4. **Cola do `main`, 4 variáveis** que o `main_stm32.cpp` define (`g_cycle_schedule_drop_count` e `g_dbg_rev_limit_*`). Hoje vêm do `main` portado e do adaptador (ver "Porte do `main`").
   - **Stubs (`e83_openems_stubs.cpp`):** incluem os headers do OpenEMS que declaram cada símbolo, então o compilador confere tipos de retorno e de variável (a mangling não confere). Cada função chama `e83_trap()`, que reinicia o chip se um stub rodar. Testado uma vez à mão: tirar um stub dá `undefined reference` e trocar um tipo não compila.
-  - **Não executável:** o `main` do teste (`e83_link_main.c`) sobe só clock, Flash, base de tempo e `EE`. A inicialização e o laço de 2/10/100 ms do `main_stm32.cpp` (965 linhas, com USB/UART/SysTick do STM32) ainda não foram portados.
+  - **Não executável:** o link usa o `main` portado (`firmware/openems_main/main_e83.cpp`, ver "Porte do `main`"); o primeiro stub de HAL que ele alcança reinicia o chip.
   - **A RAM medida não inclui** o estado que o `main` portado e o adaptador eTPU vão acrescentar.
 - **Adaptador eTPU do agendador/CKP do OpenEMS (2026-12-21):** `firmware/openems_port/`. Implementa os 69 símbolos do contrato (mais os que o `main` portado vai chamar: `ECU_Hardware_Init`, `ckp_stall_poll`, `ecu_sched_on_stall`, `ckp_set_cmp_ref_half`, `ckp_get_cam_lost_count`). **Compilado e linkado, NÃO executado**; a cola nunca rodou.
   - **Duas camadas.** `etpu_port_math.h` é pura (conversões, estados, decodificação do came), com teste de host (`test_etpu_port_math.cpp`, 93 casos, x86 e `qemu-ppc` big-endian). `etpu_port.cpp` é a cola que lê e escreve o eTPU pela API AN4907.
@@ -574,5 +574,18 @@ Nesta etapa, a lógica de controle do seu projeto STM32 é conectada aos perifé
     - Prime: conferir `kInjPad` (provisório: ETPUA[2..5] em PCR116..119, PA = 01; alternativa PCR181..184, PA = 10), o SRC/ODE do PCR e depois ligar `E83_INJ_PADS_VERIFIED`.
     - Prime: medir o came. Só um came de nível (meia lua) permite trocar `kPrimeCamLevel` de `kUnknown` (ou `e83_prime_set_cam_level`, sem recompilar); num came estreito o nível na falha é o mesmo nas duas voltas.
     - Prime: conferir que a matriz de pinos não usa o eMIOS 15. Os drivers futuros do eMIOS têm de manter o GPRE em 1 µs por tick.
-    - O port do `main` tem de chamar `ecu_sched_watchdog_poll` do tick de 1 ms (`e83_tick_hook`), como o STM32 do SysTick.
+    - ~~O port do `main` tem de chamar `ecu_sched_watchdog_poll` do tick de 1 ms~~: feito no `main_e83.cpp` (`e83_tick_hook`).
   - **Tamanho.** Com o adaptador e o prime, o teste de link dá Flash 180.756 B (8%) e RAM 41.928 B (56% dos 72 KB fora a pilha). São 100 mnemônicos, todos do e200z6. Os stubs ficam só com as 62 funções de HAL e as 4 variáveis do `main`.
+- **Porte do `main` (2026-12-21):** `firmware/openems_main/main_e83.cpp`, cópia do `src/main_stm32.cpp` do commit fixado, com a mesma ordem de inicialização e os mesmos slots do laço (2/10/20/50/100/500 ms, transporte e ETB a 2 ms). **Compilado e linkado, NÃO executável:** a HAL do chip ainda é stub que reinicia o chip, e o primeiro que o boot alcança é o `aux_gpio_pins_safe_early` (passo 1a).
+  - **Desvios, marcados com `E83:` no código:**
+    - Clock pelo `e83_clock_init` + `e83_flash_biu_init`. Sem lock do FMPLL, segue como o STM32 sem PLL: sem eTPU (`ECU_Hardware_Init` só com o clock bom), DTC `CLOCK_FAULT`, e `millis()` errado (TB no clock do reset).
+    - `e83_timebase_init` + `e83_irq_enable` no lugar do SysTick e do `cpsie i`.
+    - `e83_tick_hook` (1 ms, `MSR[EE] = 0`) chama `ecu_sched_watchdog_poll`, como o `ecu_sched_systick_hook` do STM32.
+    - Removidos por não existirem na E83: LED, USB CDC e a espera de 300 ms, `tim5_ic_init`, `out_oc_hw_init`, `nvm_boot_first_op` (errata do STM32), `cs_prof_init`, NVIC, SD e datalog.
+    - `iwdg_kick` é um gancho vazio; a condição de kick pelo slot do ETB ficou como no original. [PENDENTE] driver do watchdog do MPC5565 (conferir no RM qual existe).
+    - Transporte: UART pela HAL genérica (`hal/uart.h`, stub até o driver do eSCI) e tuning pelo CAN (`EMS_TUNING_CAN=1`).
+  - **No adaptador:** `ecu_sched_set_inj_pw_ticks`, `ecu_sched_set_presync_inj_auto` (guardado; o eTPU não tem pré-sincronismo), `ecu_sched_dwell_watchdog` (vazio: o eTPU limita o dwell), `ecu_sched_inj_watchdog` (retaguarda do prime) e os contadores `g_late_event_count`, `g_calibration_clamp_count` e `g_cycle_schedule_drop_count` (zero).
+  - **No `main`:** `system_clock_ok` (real: resultado do `e83_clock_init`), `iwdg_kick`, `g_flash_write_faults` e `g_dbg_rev_limit_*`.
+  - **Stubs:** 76 funções de HAL (eram 62): entraram UART (7), `adc_idle_poll`, NVM adaptativa (3), `flex_fuel_init`, `ac_request_init`/`ac_request_poll` e `etb_driver_pins_safe_early`; saiu `system_clock_ok`.
+  - **Guarda:** o `link_openems.sh` reprova se o `main_e83.cpp` mencionar `stm32h562` (headers de registrador do STM32 compilariam sem `TARGET_STM32H562`). O `.init_array` continua vazio; o `crt0.S` já o percorre.
+  - **Tamanho:** Flash 185.716 B (8%), RAM 42.488 B (57% dos 72 KB fora a pilha).

@@ -92,7 +92,12 @@ else
 fi
 "$CXX" $CXXFL -Werror $PINC -c "$PORT/etpu_port.cpp" -o "$OUT/obj/etpu_port.o" 2> "$OUT/obj/etpu_port.err" \
     || bad "etpu_port.cpp nao compila: $(grep -m3 error "$OUT/obj/etpu_port.err" | tr '\n' ' ')"
-"$CC" $CFL -c e83_link_main.c -o "$OUT/obj/main.o" || bad "e83_link_main.c"
+# main portado do main_stm32.cpp (firmware/openems_main/). Nada do hal/stm32h562 pode entrar: alguns headers de la
+# sao so macros de endereco e compilariam sem TARGET_STM32H562, escrevendo no espaco de enderecos do MPC5565.
+MAIN=../openems_main/main_e83.cpp
+grep -qi 'stm32h562' "$MAIN" && bad "main_e83.cpp menciona stm32h562"
+"$CXX" $CXXFL -Werror -I$MPC -DE83_XTAL_HZ=$XTAL -c "$MAIN" -o "$OUT/obj/main.o" 2> "$OUT/obj/main.err" \
+    || bad "main_e83.cpp nao compila: $(grep -m3 error "$OUT/obj/main.err" | tr '\n' ' ')"
 [ "$fail" = 0 ] || exit 1
 
 # Link SEM --gc-sections: tudo entra (pior caso de tamanho) e todo simbolo tem de resolver.
