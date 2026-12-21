@@ -36,7 +36,6 @@ constexpr uint32_t kEsrBusOff = bit(26), kEsrBoffInt = bit(29), kEsrErrInt = bit
 constexpr uint32_t kCodeShift = 24u;
 constexpr uint32_t kCodeRxEmpty = 0x4u, kCodeRxOverrun = 0x6u, kCodeRxBusy = 0x1u;
 constexpr uint32_t kCodeTxInactive = 0x8u, kCodeTxData = 0xCu;
-constexpr uint32_t kCsIde = 1u << 21, kCsRtr = 1u << 20;
 
 constexpr uint32_t kRxMbs = 32u;          /* MB0..31: flags em IFRL */
 constexpr uint32_t kTxMb = 32u;           /* flag no bit 0 (LSB) do IFRH */
@@ -59,7 +58,7 @@ constexpr uint32_t kCrValue = ((kPresc - 1u) << 24) | (kRjw << 22) | (kPSeg1 << 
 constexpr uint32_t kSiuPcr = 0xC3F90040u;
 constexpr uint16_t kPcrPaCan = 0x0400u;
 constexpr uint16_t kPcrTx = kPcrPaCan | 0x000Cu;   /* slew maximo */
-constexpr uint16_t kPcrRx = kPcrPaCan | 0x0003u;   /* pull-up: sem transceptor o RX fica recessivo */
+constexpr uint16_t kPcrRx = kPcrPaCan | 0x0103u;   /* IBE; pull-up: sem transceptor o RX fica recessivo */
 
 /* Limite de toda espera de hardware, em leituras do registrador. O freeze so e concedido no fim do quadro em curso
  * (~270 us a 500 kbps); 200000 leituras passam disso com folga. */
@@ -88,17 +87,53 @@ uint32_t g_init_faults = 0u;
 uint32_t g_rx_lost = 0u;
 uint32_t g_recoveries = 0u;
 
+/* Lote lido dos MBs, do mais antigo para o mais novo. */
+struct RxRaw {
+    uint32_t cs, idw, d0, d1;
+};
+RxRaw g_q[kRxMbs];
+uint32_t g_q_n = 0u, g_q_i = 0u;
+
+/* Le uma vez cada MB com flag. A flag e limpa com o MB ainda travado: quadro que caia nele depois da leitura
+ * liga a flag de novo. Ler o C/S do proximo MB destrava o anterior; o TIMER destrava o ultimo. */
+void rx_refill() {
+    g_q_n = g_q_i = 0u;
+    const uint32_t flags = rd(kIfrl);
+    if (flags == 0u) { return; }
+    for (uint32_t i = 0u; i < kRxMbs; ++i) {
+        if ((flags & (1u << i)) == 0u) { continue; }
+        const uint32_t mb = mb_addr(i);
+        const uint32_t cs = rd(mb);
+        if (((cs >> kCodeShift) & kCodeRxBusy) != 0u) { continue; }   /* sendo escrito: a flag fica */
+        RxRaw& e = g_q[g_q_n++];
+        e.cs = cs;
+        e.idw = rd(mb + 4u);
+        e.d0 = rd(mb + 8u);
+        e.d1 = rd(mb + 12u);
+        wr(kIfrl, 1u << i);
+        if (((cs >> kCodeShift) & 0xFu) == kCodeRxOverrun) { ++g_rx_lost; }
+    }
+    const uint16_t now = static_cast<uint16_t>(rd(kTimer));   /* lido depois de todos: nenhuma idade no futuro */
+    const auto age = [now](const RxRaw& e) { return static_cast<uint16_t>(now - static_cast<uint16_t>(e.cs)); };
+    for (uint32_t i = 1u; i < g_q_n; ++i) {   /* insercao, por idade decrescente */
+        const RxRaw e = g_q[i];
+        uint32_t j = i;
+        for (; j > 0u && age(g_q[j - 1u]) < age(e); --j) { g_q[j] = g_q[j - 1u]; }
+        g_q[j] = e;
+    }
+}
+
 bool init_module() {
-    /* CLK_SRC com o modulo desligado; depois habilita, soft reset e freeze (RM 21.5.1). */
-    wr(kMcr, rd(kMcr) | kMcrMdis);
-    if (!wait_mcr(kMcrMdisAck, kMcrMdisAck)) { return false; }
-    wr(kCr, kCrValue);
+    /* RM 21.5.1: habilita, freeze com FRZACK conferido, soft reset, freeze de novo. MAXMB e o CLK_SRC (errata
+     * e2424) so sao escritos parados. */
     wr(kMcr, (rd(kMcr) & ~kMcrMdis) | kMcrFrz | kMcrHalt);
-    if (!wait_mcr(kMcrMdisAck, 0u)) { return false; }
+    if (!wait_mcr(kMcrMdisAck, 0u) || !wait_mcr(kMcrFrzAck, kMcrFrzAck)) { return false; }
     wr(kMcr, rd(kMcr) | kMcrSoftRst);
     if (!wait_mcr(kMcrSoftRst, 0u)) { return false; }
-    wr(kMcr, kMcrFrz | kMcrHalt | kMcrMbfen | kMcrSrxDis | (kMbCount - 1u));
+    wr(kMcr, rd(kMcr) | kMcrFrz | kMcrHalt);
     if (!wait_mcr(kMcrFrzAck, kMcrFrzAck)) { return false; }
+    wr(kCr, kCrValue);
+    wr(kMcr, kMcrFrz | kMcrHalt | kMcrMbfen | kMcrSrxDis | (kMbCount - 1u));
 
     /* A RAM dos MBs e das mascaras nao e zerada por reset. */
     for (uint32_t i = 0u; i < kMbCount; ++i) {
@@ -136,6 +171,7 @@ namespace ems::hal {
 
 void can0_init() noexcept {
     g_ready = false;
+    g_q_n = g_q_i = 0u;
     if (E83_CAN_PADS_VERIFIED == 0 || !g_clock_ok || !init_module()) {
         ++g_init_faults;
         return;
@@ -166,7 +202,8 @@ bool can0_recover() noexcept {
 bool can0_tx(const CanFrame& frame) noexcept {
     if (!g_ready || (rd(kEsr) & kEsrBusOff) != 0u) { return false; }
     const uint32_t mb = mb_addr(kTxMb);
-    if (((rd(mb) >> kCodeShift) & 0xFu) == kCodeTxData) { return false; }   /* anterior pendente */
+    /* Pendente e 0xC ou 0xD: num MB de TX o bit BUSY deve ser ignorado (RM Tabela 21-5, nota). */
+    if (((rd(mb) >> kCodeShift) & 0xEu) == kCodeTxData) { return false; }
 
     const uint32_t dlc = frame.dlc > 8u ? 8u : frame.dlc;
     uint32_t d[2] = {0u, 0u};
@@ -183,50 +220,17 @@ bool can0_tx(const CanFrame& frame) noexcept {
 
 bool can0_rx_pop(CanFrame& out) noexcept {
     if (!g_ready) { return false; }
-    const uint32_t flags = rd(kIfrl);
-    if (flags == 0u) { return false; }
+    if (g_q_i == g_q_n) { rx_refill(); }
+    if (g_q_i == g_q_n) { return false; }
+    const RxRaw& e = g_q[g_q_i++];
 
-    /* O MB mais antigo: le os time stamps de todos os cheios e so depois o TIMER, para nenhuma idade ficar
-     * "no futuro". Vale ate 65536 tempos de bit (131 ms) sem drenar. */
-    uint16_t stamp[kRxMbs];
-    uint32_t full = 0u;
-    for (uint32_t i = 0u; i < kRxMbs; ++i) {
-        if ((flags & (1u << i)) == 0u) { continue; }
-        const uint32_t cs = rd(mb_addr(i));
-        if (((cs >> kCodeShift) & kCodeRxBusy) != 0u) { continue; }   /* sendo escrito: fica para a proxima */
-        stamp[i] = static_cast<uint16_t>(cs);
-        full |= 1u << i;
-    }
-    const uint16_t now = static_cast<uint16_t>(rd(kTimer));   /* tambem destrava */
-    if (full == 0u) { return false; }
-    uint32_t best = 0u, best_age = 0u;
-    bool found = false;
-    for (uint32_t i = 0u; i < kRxMbs; ++i) {
-        if ((full & (1u << i)) == 0u) { continue; }
-        const uint32_t age = static_cast<uint16_t>(now - stamp[i]);
-        if (!found || age > best_age) { best = i; best_age = age; found = true; }
-    }
-
-    const uint32_t mb = mb_addr(best);
-    uint32_t cs = rd(mb);   /* trava o MB */
-    for (uint32_t n = 0u; n < kSpin && ((cs >> kCodeShift) & kCodeRxBusy) != 0u; ++n) { cs = rd(mb); }
-    if (((cs >> kCodeShift) & kCodeRxBusy) != 0u) { (void)rd(kTimer); return false; }
-    const uint32_t idw = rd(mb + 4u);
-    const uint32_t d0 = rd(mb + 8u);
-    const uint32_t d1 = rd(mb + 12u);
-    /* Flag limpa antes de destravar: um quadro que chegue depois liga a flag de novo. */
-    wr(kIfrl, 1u << best);
-    (void)rd(kTimer);
-    if (((cs >> kCodeShift) & 0xFu) == kCodeRxOverrun) { ++g_rx_lost; }
-
-    const bool ide = (cs & kCsIde) != 0u;
-    out.extended = ide || (cs & kCsRtr) != 0u;   /* remoto sai como o do STM32: descartado pelos consumidores */
-    out.id = ide ? (idw & 0x1FFFFFFFu) : ((idw >> 18) & 0x7FFu);
-    const uint32_t dlc = (cs >> 16) & 0xFu;
+    out.extended = false;   /* so ID padrao chega (ver o cabecalho) */
+    out.id = (e.idw >> 18) & 0x7FFu;
+    const uint32_t dlc = (e.cs >> 16) & 0xFu;
     out.dlc = static_cast<uint8_t>(dlc > 8u ? 8u : dlc);
     for (uint32_t i = 0u; i < 4u; ++i) {
-        out.data[i] = static_cast<uint8_t>(d0 >> (24u - 8u * i));
-        out.data[4u + i] = static_cast<uint8_t>(d1 >> (24u - 8u * i));
+        out.data[i] = static_cast<uint8_t>(e.d0 >> (24u - 8u * i));
+        out.data[4u + i] = static_cast<uint8_t>(e.d1 >> (24u - 8u * i));
     }
     return true;
 }

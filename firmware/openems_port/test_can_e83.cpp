@@ -19,6 +19,10 @@ uint16_t pcr[256];
 int locked = -1;
 unsigned accesses, pcr_writes, violations;
 bool stuck_freeze_exit;   /* o FRZACK nunca cai (barramento/clock mortos) */
+bool cs_read[64];         /* C/S lido desde o ultimo quadro: destravado, o MB esta livre (RM 21.4.3.2, nota 1) */
+int freeze_delay;         /* leituras do MCR ate o FRZACK: o freeze so vem no fim do quadro em curso */
+int inject_on_mb = -1;    /* um quadro chega enquanto o driver le o C/S deste MB */
+uint32_t inject_id;
 
 void reset_model() {
     mcr = 0x5980000Fu;   /* reset: FRZ, HALT, NOTRDY, FRZACK */
@@ -30,19 +34,26 @@ void reset_model() {
     locked = -1;
     accesses = pcr_writes = violations = 0u;
     stuck_freeze_exit = false;
+    std::memset(cs_read, 0, sizeof cs_read);
+    freeze_delay = 0;
+    inject_on_mb = -1;
 }
 constexpr uint32_t MDIS = 1u << 31, FRZ = 1u << 30, HALT = 1u << 28, NOTRDY = 1u << 27, SOFTRST = 1u << 25,
                    FRZACK = 1u << 24, MDISACK = 1u << 20, MBFEN = 1u << 16;
 bool frozen() { return (mcr & FRZACK) != 0u; }
 void settle() {
+    const bool was = (mcr & FRZACK) != 0u;
     mcr &= ~(FRZACK | NOTRDY | MDISACK);
     if (mcr & MDIS) { mcr |= MDISACK | NOTRDY; return; }
-    if (((mcr & FRZ) && (mcr & HALT)) || stuck_freeze_exit) { mcr |= FRZACK | NOTRDY; }
+    if (((mcr & FRZ) && (mcr & HALT)) || stuck_freeze_exit) {
+        if (was) { mcr |= FRZACK | NOTRDY; } else { freeze_delay = 3; }
+    }
 }
 uint32_t code(int i) { return (mbs[i][0] >> 24) & 0xFu; }
 
 /* Um quadro chega no barramento: fila do RM 21.4.3.2 (primeiro MB livre; sem livre, sobrescreve o ultimo). */
 [[maybe_unused]] void bus_rx(uint32_t id, uint8_t dlc, const uint8_t* data, bool ide = false, bool rtr = false) {
+    if (ide || rtr) { timer += 100u; return; }   /* IDE sempre comparado; remoto nao e guardado */
     timer = (timer + 100u) & 0xFFFFu;
     if (mcr & (NOTRDY | MDIS)) { return; }
     int dst = -1, last = -1;
@@ -51,7 +62,7 @@ uint32_t code(int i) { return (mbs[i][0] >> 24) & 0xFu; }
         if (c != 0x4u && c != 0x2u && c != 0x6u) { continue; }
         if (rximr[i] != 0u) { ++violations; }
         last = i;
-        const bool free_mb = i != locked && (c == 0x4u || (ifrl & (1u << i)) == 0u);
+        const bool free_mb = i != locked && (c == 0x4u || cs_read[i]);
         if (free_mb) { dst = i; break; }
     }
     uint32_t newcode = 0x2u;
@@ -60,8 +71,9 @@ uint32_t code(int i) { return (mbs[i][0] >> 24) & 0xFu; }
         dst = last;
         newcode = 0x6u;
     }
-    mbs[dst][0] = (newcode << 24) | (ide ? 1u << 21 : 0u) | (rtr ? 1u << 20 : 0u) | (uint32_t(dlc) << 16) | timer;
-    mbs[dst][1] = ide ? id : id << 18;
+    cs_read[dst] = false;
+    mbs[dst][0] = (newcode << 24) | (uint32_t(dlc) << 16) | timer;
+    mbs[dst][1] = id << 18;
     uint32_t w[2] = {0, 0};
     for (int i = 0; i < 8; ++i) { w[i / 4] |= uint32_t(data[i]) << (24 - 8 * (i % 4)); }
     mbs[dst][2] = w[0];
@@ -74,14 +86,25 @@ uint32_t code(int i) { return (mbs[i][0] >> 24) & 0xFu; }
 
 uint32_t e83_test_can_rd(uint32_t a) {
     ++accesses;
-    if (a == B + 0x00u) { return mcr; }
+    if (a == B + 0x00u) {
+        if (freeze_delay > 0 && --freeze_delay == 0) { mcr |= FRZACK | NOTRDY; }
+        return mcr;
+    }
     if (a == B + 0x04u) { return cr; }
     if (a == B + 0x08u) { locked = -1; return timer; }
     if (a == B + 0x20u) { return esr; }
     if (a == B + 0x30u) { return ifrl; }
     if (a >= B + 0x80u && a < B + 0x480u) {
         const uint32_t i = (a - B - 0x80u) / 16u, w = (a % 16u) / 4u;
-        if (w == 0u && code(int(i)) != 0u && code(int(i)) < 0x8u) { locked = int(i); }
+        if (w == 0u && code(int(i)) != 0u && code(int(i)) < 0x8u) {
+            locked = int(i);
+            cs_read[i] = true;
+            if (inject_on_mb == int(i)) {
+                const uint8_t z[8] = {0};
+                inject_on_mb = -1;
+                bus_rx(inject_id, 1u, z);
+            }
+        }
         return mbs[i][w];
     }
     ++violations;
@@ -91,12 +114,19 @@ uint32_t e83_test_can_rd(uint32_t a) {
 void e83_test_can_wr(uint32_t a, uint32_t v) {
     ++accesses;
     if (a == B + 0x00u) {
-        if (v & SOFTRST) { mcr = (mcr & MDIS) | 0x5980000Fu; ifrl = ifrh = 0u; }
-        else { mcr = v; }
+        if (v & SOFTRST) {
+            if (!frozen()) { ++violations; }
+            mcr = (mcr & MDIS) | 0x5980000Fu;
+            ifrl = ifrh = 0u;
+        } else {
+            if (((v ^ mcr) & (MBFEN | 0x3Fu)) && !frozen()) { ++violations; }
+            const uint32_t ro = FRZACK | NOTRDY | MDISACK;
+            mcr = (v & ~ro) | (mcr & ro);
+        }
         settle();
     } else if (a == B + 0x04u) {
         const uint32_t clk = 1u << 13;
-        if (((v ^ cr) & clk) && !(mcr & MDIS)) { ++violations; }
+        if (((v ^ cr) & clk) && !(frozen() && (mcr & HALT))) { ++violations; }   /* errata e2424 */
         cr = v;
     } else if (a == B + 0x20u) { esr &= ~(v & 0x6u); }
     else if (a == B + 0x24u) { imrh = v; }
@@ -162,7 +192,7 @@ int main() {
     CHECK((mcr & MBFEN) && (mcr & (1u << 17)) && (mcr & 0x3Fu) == 32u);
     /* 80 MHz / (9+1) / 16 = 500 kbps; RJW 3, PSEG1 3, PSEG2 3, CLK_SRC, BOFFREC, PROPSEG 6. */
     CHECK(cr == ((9u << 24) | (3u << 22) | (3u << 19) | (3u << 16) | 0x2000u | 0x40u | 6u));
-    CHECK(pcr[83] == 0x040Cu && pcr[84] == 0x0403u && pcr_writes == 2u);
+    CHECK(pcr[83] == 0x040Cu && pcr[84] == 0x0503u && pcr_writes == 2u);
     for (int i = 0; i < 32; ++i) { CHECK(code(i) == 0x4u && rximr[i] == 0u); }
     CHECK(code(32) == 0x8u);
     CHECK(!can0_rx_pop(r));
@@ -182,21 +212,27 @@ int main() {
     CHECK(can0_rx_pop(r) && r.id == 0x180u && r.dlc == 3u && !r.extended && std::memcmp(r.data, d, 8) == 0);
     CHECK(!can0_rx_pop(r) && locked == -1);
     bus_rx(0x18DAF110u, 8u, d, true);
-    CHECK(can0_rx_pop(r) && r.extended && r.id == 0x18DAF110u);
     bus_rx(0x700u, 8u, d, false, true);
-    CHECK(can0_rx_pop(r) && r.extended && r.id == 0x700u);
+    CHECK(!can0_rx_pop(r));
 
     /* Ordem de chegada com MBs reaproveitados (o numero do MB deixa de indicar a ordem). */
     bus_rx(1u, 1u, d);
     bus_rx(2u, 1u, d);
     bus_rx(3u, 1u, d);
     CHECK(can0_rx_pop(r) && r.id == 1u);
-    bus_rx(4u, 1u, d);   /* cai no MB0, livre de novo */
+    bus_rx(4u, 1u, d);   /* cai no MB0: o lote ja foi lido */
     CHECK(can0_rx_pop(r) && r.id == 2u);
     bus_rx(5u, 1u, d);
     CHECK(can0_rx_pop(r) && r.id == 3u);
     CHECK(can0_rx_pop(r) && r.id == 4u);
     CHECK(can0_rx_pop(r) && r.id == 5u);
+
+    /* Um quadro chega enquanto o lote e lido: nada se perde e a ordem se mantem. */
+    for (uint32_t id = 20u; id < 23u; ++id) { bus_rx(id, 1u, d); }
+    inject_on_mb = 2;
+    inject_id = 23u;
+    for (uint32_t id = 20u; id < 24u; ++id) { CHECK(can0_rx_pop(r) && r.id == id); }
+    CHECK(!can0_rx_pop(r) && can0_get_rx_lost() == 0u);
 
     /* Volta do TIMER de 16 bits. */
     timer = 0xFFFFu - 250u;
@@ -222,6 +258,18 @@ int main() {
     esr = 0x10u;   /* error passive nao e bus-off */
     CHECK(!can0_bus_off() && (cr & 0x40u));
     CHECK(can0_tx(f));
+    mbs[32][0] |= 1u << 24;   /* pendente lido como 0xD (BUSY num MB de TX) */
+    CHECK(!can0_tx(f));
+    tx_done();
+
+    /* Init de novo com o modulo rodando e um lote pela metade (o boot chama duas vezes). */
+    bus_rx(300u, 1u, d);
+    bus_rx(301u, 1u, d);
+    CHECK(can0_rx_pop(r) && r.id == 300u);
+    can0_init();
+    CHECK(!can0_rx_pop(r) && can0_get_init_faults() == 2u);
+    bus_rx(302u, 1u, d);
+    CHECK(can0_rx_pop(r) && r.id == 302u);
     CHECK(violations == 0u);
 #endif
     std::printf("test_can_e83%s: %d PASS, %d FAIL\n", E83_CAN_PADS_VERIFIED ? "" : " (portao desligado)", g_pass, g_fail);

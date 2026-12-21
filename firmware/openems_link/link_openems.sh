@@ -123,6 +123,15 @@ if command -v "$HOSTCXX" > /dev/null; then
 fi
 "$CXX" $CXXFL -Werror -I$PORT -I$MPC -DE83_XTAL_HZ=$XTAL -c "$PORT/can_e83.cpp" -o "$OUT/obj/can_e83.o" 2> "$OUT/obj/can_e83.err" \
     || bad "can_e83.cpp nao compila para o alvo: $(grep -m3 error "$OUT/obj/can_e83.err" | tr '\n' ' ')"
+# Com o portao desligado o compilador descarta o caminho do hardware: compila e audita tambem com ele ligado.
+"$CXX" $CXXFL -Werror -I$PORT -I$MPC -DE83_XTAL_HZ=$XTAL -DE83_CAN_PADS_VERIFIED=1 -c "$PORT/can_e83.cpp" \
+    -o "$OUT/obj/can_e83_on.o" 2> "$OUT/obj/can_e83_on.err" \
+    || bad "can_e83.cpp (pads ligados) nao compila para o alvo: $(grep -m3 error "$OUT/obj/can_e83_on.err" | tr '\n' ' ')"
+fora_can=$("$OBJDUMP" -d -M raw "$OUT/obj/can_e83_on.o" \
+    | awk -F'\t' 'NF >= 3 { split($3, a, " "); m = a[1]; if (m == "" || m == ".long") next;
+                            if (m == "sync" && $2 ~ /^7c 00 04 ac/) m = "msync"; print m }' | sort -u \
+    | comm -23 - <(grep -v '^#' "$MPC/e200z6_mnemonics.txt" | sort -u) | tr '\n' ' ')
+[ -z "$fora_can" ] || bad "can_e83.cpp (pads ligados): mnemonicos fora do e200z6: $fora_can"
 if command -v qemu-ppc > /dev/null; then
     "$CXX" -static -std=c++17 -O2 -Wall -Wextra -Werror -I$PORT -I$OE/src "$PORT/test_nvm_log.cpp" "$PORT/nvm_log.cpp" \
         -o "$OUT/t_nvm_ppc" && qemu-ppc "$OUT/t_nvm_ppc" 17 | tail -1 && [ "${PIPESTATUS[0]}" = 0 ] \

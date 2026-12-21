@@ -2,16 +2,23 @@
  *
  * Fontes: MPC5565 RM Rev. 1.0, cap. 21 (FlexCAN2) e 6.3.1.45/46 (SIU_PCR83/84); errata MPC5565ACE.
  *
- * CAN 2.0B classico a 500 kbps, como o driver do STM32. Sem FIFO no FlexCAN2: a recepcao usa a fila por MBs
- * (MCR[MBFEN], RM 21.4.3.2) em MB0..31, todas com mascara zero (aceita qualquer ID, como o STM32), lida por
- * polling e ordenada pelo time stamp. Um unico MB de transmissao (MB32): can0_tx recusa enquanto ele esta
- * pendente. Bus-off: recuperacao automatica desligada (CR[BOFFREC]); quem pede e o can0_recover().
+ * CAN 2.0B classico a 500 kbps, como o driver do STM32. O FlexCAN2 nao tem FIFO: a recepcao usa a fila por MBs
+ * (MCR[MBFEN], RM 21.4.3.2) em MB0..31 com mascara zero, lida por polling. So quadros de dados com ID padrao
+ * chegam: o IDE e sempre comparado (RM Tabela 21-9) e quadro remoto nao e guardado (RM 21.4.5.1); os consumidores
+ * descartariam os dois de qualquer modo.
+ * Um MB FULL volta a ficar livre assim que o C/S e lido e o MB destravado (RM 21.4.3.2, nota 1), com ou sem a
+ * flag limpa. Por isso o C/S de um MB so e lido por quem vai consumi-lo: o driver le o lote inteiro para uma fila
+ * em RAM (ID e dados), ordena pelo time stamp (ate 65536 tempos de bit, 131 ms, sem drenar) e entrega um a um.
+ * Um unico MB de transmissao (MB32): can0_tx recusa enquanto ele esta pendente. Bus-off: recuperacao automatica
+ * desligada (CR[BOFFREC]); quem pede e o can0_recover().
  *
  * Perdas: so o codigo OVERRUN e contado (um por leitura). Quadros perdidos no SMB com um MB travado nao tem
- * indicacao no chip (RM 21.4.4.3); o driver so trava um MB por vez e libera antes de voltar.
+ * indicacao no chip (RM 21.4.4.3).
  *
- * Errata: e3407 nao se aplica (nenhum MB com codigo de resposta remota); e1557 so com oscilador fora de
- * tolerancia; e1964 e do FlexCAN C, que o driver recusa em compilacao.
+ * Errata (MPC5565ACE): e2424, o CLK_SRC e trocado com HALT ligado e FRZACK conferido; e2685 so muda a descricao
+ * do modo desligado; e1794, e352 e e1654 (mascaras individuais, fila, SRXDIS) sao recursos novos, presentes nesta
+ * mascara, usados aqui; e3407 nao se aplica (nenhum MB com codigo de resposta remota); e1557 so com oscilador fora
+ * de tolerancia; e1964 e do FlexCAN C, que o driver recusa em compilacao.
  */
 #pragma once
 #include <stdint.h>
