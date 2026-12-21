@@ -50,6 +50,12 @@ SECTIONS
     .data : ALIGN(8)
     {
         _sdata = .;
+        /* .ramfunc: codigo que nao pode rodar da Flash (escrita do FLASH_BIUCR, RM 13.3.2.8). Copiado pelo crt0
+           junto com a .data; a SRAM do BAM e executavel. */
+        . = ALIGN(4);
+        _sramfunc = .;
+        KEEP(*(.ramfunc .ramfunc.*))
+        _eramfunc = .;
         *(.data .data.* .sdata .sdata.*)
         . = ALIGN(8);
         _edata = .;

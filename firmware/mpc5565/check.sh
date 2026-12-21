@@ -10,7 +10,9 @@
 #   5. nenhum mtspr/mfspr para SPR fora da lista do e200z6 usada pelo crt0;
 #   6. crt0 + rt.c + biblioteca eTPU (AN4907) + etpu_init.c, com os headers eTPU1 de firmware/etpu1/: compila sem
 #      avisos (fora o #warning de pinagem provisoria), linka sem indefinidos, etpu_code = 9172 B (imagem eTPU1;
-#      a do eTPU2 reprova) e passa pelas mesmas auditorias 4 e 5.
+#      a do eTPU2 reprova) e passa pelas mesmas auditorias 4 e 5;
+#   7. HAL clock.c/flash_biu.c: o clock.h aceita os cristais validos e barra os invalidos; a escrita do
+#      FLASH_BIUCR fica na SRAM, e chamada por bctrl e nao le memoria.
 # Requer powerpc-linux-gnu-gcc-13 (ou CC_PPC). Sem ele, FALHA (um verde sem verificar nada nao vale).
 set -u
 cd "$(dirname "$0")"
@@ -132,11 +134,18 @@ for n in etpu_util.c etpu_crank.c etpu_cam.c etpu_fuel.c etpu_spark.c etpu_knock
 done
 cat > "$E/main_etpu.c" <<'EOF2'
 #include <stdint.h>
+#include "clock.h"
+#include "flash_biu.h"
 int32_t e83_etpu_init(void);
 void e83_etpu_start(void);
+volatile int32_t e83_clock_err;
 volatile int32_t e83_etpu_err;
 int main(void)
 {
+    e83_clock_err = e83_clock_init();
+    if (e83_clock_err == E83_CLOCK_OK) {
+        e83_flash_biu_init();
+    }
     e83_etpu_err = e83_etpu_init();
     if (e83_etpu_err == 0) {
         e83_etpu_start();
@@ -144,11 +153,26 @@ int main(void)
     for (;;) { }
 }
 EOF2
-CFL="$ARCH -std=c99 -Wall -Wextra -Werror -Wno-error=cpp -I$E -I../etpu1"
+# E83_XTAL_HZ: o cristal da E83 ainda nao foi medido. 8 MHz aqui so para compilar a verificacao; o firmware real
+# tem de passar o valor medido (clock.h falha sem ele).
+XTAL_CHECK=8000000
+CFL="$ARCH -std=c99 -Wall -Wextra -Werror -Wno-error=cpp -I$E -I../etpu1 -I. -DE83_XTAL_HZ=$XTAL_CHECK"
 objs="$OUT/crt0.o"
 "$CC" $ARCH -std=c99 -Wall -Wextra -Werror -fno-builtin -fno-tree-loop-distribute-patterns -c rt.c -o "$E/rt.o" \
     || bad "rt.c nao compila"
 objs="$objs $E/rt.o"
+for n in clock flash_biu; do
+    "$CC" $ARCH -std=c99 -Wall -Wextra -Werror -I. -DE83_XTAL_HZ=$XTAL_CHECK -c $n.c -o "$E/$n.o" || bad "$n.c nao compila"
+    objs="$objs $E/$n.o"
+done
+# clock.h: os _Static_assert aceitam os cristais com MFD inteiro para 80 MHz e barram os invalidos.
+for x in 8000000 10000000 16000000 20000000; do
+    "$CC" $ARCH -std=c99 -Werror -I. -DE83_XTAL_HZ=$x -c clock.c -o "$E/clock_$x.o" 2>/dev/null || bad "clock.c reprovou cristal valido $x Hz"
+done
+for x in 12000000 25000000 4000000; do
+    "$CC" $ARCH -std=c99 -I. -DE83_XTAL_HZ=$x -c clock.c -o "$E/clock_$x.o" 2>/dev/null && bad "clock.c aceitou cristal invalido $x Hz"
+done
+"$CC" $ARCH -std=c99 -I. -c clock.c -o "$E/clock_none.o" 2>/dev/null && bad "clock.c compilou sem E83_XTAL_HZ"
 for n in etpu_util etpu_crank etpu_cam etpu_fuel etpu_spark etpu_knock etpu_init main_etpu; do
     # -Wno-error=cpp: o #warning de pinagem provisoria do etpu_init.c (E83_PINOUT_CONFIRMADO) avisa, nao reprova.
     "$CC" $CFL -c "$E/$n.c" -o "$E/$n.o" 2> "$E/$n.err" || { bad "$n.c nao compila: $(grep -m1 error "$E/$n.err")"; continue; }
@@ -165,10 +189,20 @@ done
 if "$CC" $ARCH -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none -Wl,--orphan-handling=error \
         -T mpc5565_e83.ld -Wl,--no-undefined -Wl,-Map,"$OUT/e83_etpu.map" $objs -lgcc -o "$OUT/e83_etpu.elf" 2> "$E/link.err"; then
     u=$("$NM" -u "$OUT/e83_etpu.elf"); [ -z "$u" ] || bad "e83_etpu.elf: indefinidos: $u"
+    sym2() { "$NM" "$OUT/e83_etpu.elf" | awk -v s="$1" '$3 == s { print $1 }'; }
     # A imagem eTPU1 da AN4907 tem 9172 B (etpu_report.html da NXP) e cabe nos 12288 B da SCM do MPC5565.
     csz=$("$NM" -S "$OUT/e83_etpu.elf" | awk '$4 == "etpu_code" { print $2 }')
     [ -n "$csz" ] && [ $((16#$csz)) -eq 9172 ] || bad "etpu_code com 0x${csz:-?} bytes, esperado 9172"
     [ -n "$csz" ] && [ $((16#$csz)) -le 12288 ] || bad "etpu_code nao cabe nos 12 KB da SCM"
+    # FLASH_BIUCR: a funcao que escreve o registrador esta na SRAM (.ramfunc dentro da .data), a chamada e
+    # indireta (bctrl) e o corpo dela nao desvia nem le memoria (so stw no registrador e blr).
+    rw=$((16#$(sym2 e83_flash_biucr_write_ram))); rs=$((16#$(sym2 _sramfunc))); re=$((16#$(sym2 _eramfunc)))
+    [ "$rw" -ge "$rs" ] && [ "$rw" -lt "$re" ] && [ "$rs" -ge $((16#40000000)) ] || bad "e83_flash_biucr_write_ram fora da .ramfunc na SRAM"
+    body=$("$OBJDUMP" -d -M raw --no-show-raw-insn "$OUT/e83_etpu.elf" | awk '/<e83_flash_biucr_write_ram>:/ { p = 1; next } p && /^$/ { exit } p')
+    echo "$body" | awk -F'\t' '{ split($2, a, " "); print a[1] }' | grep -qvE '^(sync|isync|stw|bclr)$' \
+        && bad "e83_flash_biucr_write_ram tem instrucao alem de sync/isync/stw/blr: $(echo "$body" | tr '\n' ' ')"
+    "$OBJDUMP" -d --no-show-raw-insn "$OUT/e83_etpu.elf" | awk '/<e83_flash_biu_init>:/ { p = 1; next } p && /^$/ { exit } p' \
+        | grep -q bctrl || bad "e83_flash_biu_init nao chama a funcao da SRAM por bctrl"
     audit "$OUT/e83_etpu.elf" "$OUT/mnem_etpu.txt"
     echo "check: crt0+eTPU: $(wc -l < "$OUT/mnem_etpu.txt") mnemonicos distintos; Flash $(flash_of "$OUT/e83_etpu.elf") B; RAM .data+.bss $(ram_of "$OUT/e83_etpu.elf") B; etpu_code $((16#${csz:-0})) B; $OUT/e83_etpu.elf"
 else

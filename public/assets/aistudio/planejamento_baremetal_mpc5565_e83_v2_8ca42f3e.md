@@ -133,6 +133,32 @@ O núcleo **`e200z6`** do MPC5565 executa Book E clássico ou **VLE (Variable Le
   | até 132 MHz | `0b010` | `0b011` | `0b01` |
 
   Ordem: subir o FMPLL **primeiro** com os *wait states* do *reset* e só depois reduzi-los para a linha da frequência final. Para descer o clock, fazer o inverso.
+* **HAL escrita (2026-12-20): `firmware/mpc5565/clock.c/.h` e `flash_biu.c/.h`.** Não executada no chip.
+  - **Limites do FMPLL** (Data Sheet Rev. 3, Tabela 12): cristal de 8–20 MHz com `PLLCFG[2]` baixo, saída do pré-divisor de 4–20 MHz, ICO de 48 MHz a `fMAX`, travamento em até 750 µs. `Fsys = Fref × (MFD + 4) / ((PREDIV + 1) × 2^RFD)` (RM Tabela 11-9).
+    - Consistência: o reset (`MFD = 2`, `RFD = 2`) dá 1,5 × Fref, ou seja 12 MHz com cristal de 8 MHz, como no exemplo do RCHW.
+  - **Configuração em compilação:**
+    - `E83_XTAL_HZ` é **obrigatório**, porque o cristal da E83 ainda não foi medido. O build falha sem ele.
+    - `E83_FSYS_HZ` tem padrão de 80 MHz; `E83_FMAX_HZ` tem padrão de 82 MHz (grade 80).
+    - Os `_Static_assert` aceitam 8, 10, 16 e 20 MHz para 80 MHz e barram 12 MHz (MFD não inteiro), 25 MHz e 4 MHz (fora da faixa).
+  - **`PREDIV = 0` sempre**, pela errata `e2181`: com `PREDIV` de 1 a 4 o PLL pode travar sem saída, e só desligando o chip.
+  - **Sequência** (RM 11.4.3.1):
+    1. Sem modulação de frequência; `LOLRE` e `LOLIRQ` desligados.
+    2. Grava `PREDIV`/`MFD` finais com `RFD = 1`, o que dá 40 MHz intermediários.
+    3. `msync`, depois espera o `LOCK` com limite de voltas.
+    4. Grava `RFD = 0` (80 MHz).
+    5. Limpa `LOLF`/`LOCF` (errata `e1111`).
+    6. Liga `LOLRE` + `LOCEN` + `LOCRE`, de modo que perder o travamento ou o cristal reinicia o chip em vez de seguir no modo auto-clock (7,4–17,5 MHz) com o tempo do motor errado.
+  - **Ponte A:** as escritas no FMPLL já saem do reset sem buffer (`PBRIDGE_A_OPACR0`, `0b0100`), como o RM pede.
+  - **Errata `e1232`:** só vale acima de 112 MHz; não se aplica a 80 MHz.
+  - **`FLASH_BIUCR`** (Tabela 13-14, linha de até 82 MHz), escrito em dois passos:
+    1. `0x0000_2901`: `APC = 001`, `WWSC = 01`, `RWSC = 001` e `BFEN = 1`, com o *prefetch* desligado.
+    2. `0x0001_2955`: acrescenta *prefetch* só do núcleo (`M0PFE`), disparado por rajada (`DPFEN` = `IPFEN` = `01`), com `PFLIM = 010`. A tabela permite o máximo (`11`/`11`/`110`); fica o conservador até medir.
+  - **A escrita do `FLASH_BIUCR` roda da SRAM:**
+    - A função fica na seção `.ramfunc`, posta dentro da `.data`, e o `crt0` a copia.
+    - A chamada é indireta (`bctrl`), porque a SRAM está a mais de 32 MB da Flash e o `ld` do alvo Linux não aceita `longcall` num executável estático.
+    - As interrupções ficam desligadas (`MSR[EE] = 0`) durante a troca.
+    - O `check.sh` exige que o corpo dessa função só tenha `msync`/`isync`/`stw`/`blr`, sem leitura da Flash.
+  - **Coerência com o eTPU:** o `etpu_init.c` assume `SYS_FREQ_HZ = 80 MHz` (TCR1 = 40 MHz). Se `E83_FSYS_HZ` mudar, os dois têm de mudar juntos.
 
 ### 2.5 Configuração de Pads (SIU — System Integration Unit)
 * Após o reset, os pinos do MPC5565 iniciam em alta impedância ou GPIO. Antes de ativar qualquer periférico, configure os registradores **`SIU_PCR[n]`** (função primária/alternativa `PA`, direção `OBE`/`IBE`, *slew rate* e *pull-up/down*) para os pinos de `eTPU_A`, `eMIOS`, `DSPI` e `FlexCAN`.
