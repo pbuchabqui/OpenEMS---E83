@@ -22,6 +22,12 @@
 #define SLMLR_SLE 0x80000000u  /* bit 0 (RM Tabela 13-9) */
 #define NVM_LOCK_BITS (E83_NVM_LSEL_A | E83_NVM_LSEL_B)   /* LLOCK/SLLOCK/LSEL de L4 e L5 */
 
+/* Portao do apagamento (como o E83_INJ_PADS_VERIFIED do prime): 0 ate a bancada confirmar, com um PROGRAMA, que
+   E83_NVM_LSEL_A/B escolhem L4/L5 (flash_nvm.h, itens 1-2). Com 0, erase_start recusa sem tocar em registrador. */
+#ifndef E83_NVM_ERASE_VERIFIED
+#define E83_NVM_ERASE_VERIFIED 0
+#endif
+
 #define TB_PER_MS (E83_FSYS_HZ / 1000u)   /* o TB conta no clock do sistema (crt0, HID0[SEL_TBCLK] = 0) */
 #define PROGRAM_TIMEOUT_TB (20u * TB_PER_MS)
 #define ERASE_TIMEOUT_TB   (6000ull * TB_PER_MS)
@@ -69,6 +75,8 @@ static int s_erase_aborted;
 static uint64_t s_erase_t0;
 
 void e83_nvm_flash_init(int clock_ok) E83_NOEXCEPT { s_ready = clock_ok != 0; }
+
+bool e83_nvm_port_erase_enabled(void) E83_NOEXCEPT { return s_ready && E83_NVM_ERASE_VERIFIED != 0; }
 
 /* Escreve o MCR sem tocar nos w1c (EER/RWE escritos com 0 nao mudam). Um bit por escrita: o RM (13.3.2.1.1)
  * trava combinacoes escritas juntas. */
@@ -178,7 +186,7 @@ bool e83_nvm_port_program(uint32_t off, const void *src, uint32_t len) E83_NOEXC
 
 bool e83_nvm_port_erase_start(uint8_t blk) E83_NOEXCEPT
 {
-    if (!s_ready || s_erasing || blk > 1u || !flash_idle()) { return false; }
+    if (!e83_nvm_port_erase_enabled() || s_erasing || blk > 1u || !flash_idle()) { return false; }
     if (!nvm_unlock()) { nvm_lock(); return false; }
     const uint32_t sel = blk ? E83_NVM_LSEL_B : E83_NVM_LSEL_A;
     PREFETCH(0);

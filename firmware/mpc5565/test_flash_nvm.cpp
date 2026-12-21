@@ -199,6 +199,21 @@ bool at_rest() {
 }  // namespace
 
 int main() {
+#if !E83_NVM_ERASE_VERIFIED
+    // Build padrao (portao desligado): apagar recusa sem tocar em registrador; programar e ler funcionam.
+    {
+        uint8_t p8[8] = {1, 2, 3, 4, 5, 6, 7, 8}, g8[8];
+        m.reset();
+        e83_nvm_flash_init(1);
+        CHECK(!e83_nvm_port_erase_enabled() && !e83_nvm_port_erase_start(0) && !e83_nvm_port_erase_start(1),
+              "portao: apagamento recusado");
+        CHECK(m.reg_writes == 0 && m.ops == 0, "portao: nenhuma escrita (%u)", m.reg_writes);
+        CHECK(e83_nvm_port_program(0, p8, 8) && e83_nvm_port_read(0, g8, 8) && g8[7] == 8, "programa sem o portao");
+        CHECK(m.violations == 0, "violacoes: %u", m.violations);
+        std::printf("test_flash_nvm (portao desligado): %d PASS, %d FAIL\n", g_pass, g_fail);
+        return g_fail == 0 ? 0 : 1;
+    }
+#endif
     uint8_t pat[32];
     for (int i = 0; i < 32; ++i) { pat[i] = static_cast<uint8_t>(0xA0 + i); }
     uint8_t got[64];

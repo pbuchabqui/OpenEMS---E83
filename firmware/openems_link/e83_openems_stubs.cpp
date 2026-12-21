@@ -9,8 +9,8 @@
  * compilador confere cada assinatura.
  *
  * Grupos (ver o plano, Artefatos):
- *   1. HAL do chip (ADC, CAN, NVM, SD, PWM, GPIO auxiliar, ETB/EWG, flex fuel, A/C, UART, sistema): drivers da E83 a
- *      escrever. As 15 funcoes que so o main chama (UART, adc_idle_poll, NVM adaptativa, init de flex/A/C,
+ *   1. HAL do chip (ADC, CAN, SD, PWM, GPIO auxiliar, ETB/EWG, flex fuel, A/C, UART, sistema): drivers da E83 a
+ *      escrever. As funcoes que so o main chama (UART, adc_idle_poll, init de flex/A/C,
  *      etb_driver_pins_safe_early) entraram com o porte do main.
  *   2. Agendador/CKP: nao e mais stub. O backend TIM5 do STM32 (ecu_sched.cpp e ckp.cpp) fica fora do link e o
  *      adaptador eTPU (firmware/openems_port/etpu_port.cpp) implementa o contrato.
@@ -91,24 +91,7 @@ void flex_fuel_init() noexcept E83_STUB
 uint8_t flex_fuel_ethanol_pct() noexcept E83_STUB
 bool flex_fuel_valid() noexcept E83_STUB
 
-bool nvm_save_dtc(const NvmDtcRecord*) noexcept E83_STUB
-bool nvm_load_dtc(NvmDtcRecord*) noexcept E83_STUB
-bool nvm_save_etb_cal(const EtbCalRecord*) noexcept E83_STUB
-bool nvm_load_etb_cal(EtbCalRecord*) noexcept E83_STUB
-bool nvm_write_ltft(uint8_t, uint8_t, int8_t) noexcept E83_STUB
-int8_t nvm_read_ltft(uint8_t, uint8_t) noexcept E83_STUB
-bool nvm_write_ltft_add(uint8_t, uint8_t, int8_t) noexcept E83_STUB
-int8_t nvm_read_ltft_add(uint8_t, uint8_t) noexcept E83_STUB
-void nvm_request_adaptive_flush_now() noexcept E83_STUB
-bool nvm_load_adaptive_maps() noexcept E83_STUB
-bool nvm_flush_adaptive_maps() noexcept E83_STUB
-void nvm_set_now_ms(uint32_t) noexcept E83_STUB
-bool nvm_adaptive_maps_dirty() noexcept E83_STUB
-bool nvm_adaptive_flush_active() noexcept E83_STUB
-bool nvm_write_knock(uint8_t, uint8_t, int8_t) noexcept E83_STUB
-NvmBootOpDiag nvm_boot_first_op_diag() noexcept E83_STUB
-bool nvm_save_calibration(uint8_t, const uint8_t*, uint16_t) noexcept E83_STUB
-bool nvm_load_calibration(uint8_t, uint8_t*, uint16_t) noexcept E83_STUB
+/* NVM (hal/flash.h): firmware/openems_port/nvm_e83.cpp, sobre o log e o driver da Flash. */
 
 SdState sd_state() noexcept E83_STUB
 bool sd_read_start(uint32_t, uint8_t*) noexcept E83_STUB

@@ -97,11 +97,19 @@ if command -v "$HOSTCXX" > /dev/null; then
     "$HOSTCXX" -std=c++17 -O2 -Wall -Wextra -Werror -I$PORT -I$OE/src "$PORT/test_nvm_log.cpp" "$PORT/nvm_log.cpp" \
         -o "$OUT/t_nvm_host" && "$OUT/t_nvm_host" | tail -1 && [ "${PIPESTATUS[0]}" = 0 ] \
         || bad "teste de host do log da NVM (x86)"
-    gcc -std=c99 -Wall -Wextra -Werror -DE83_HOST_TEST -DE83_XTAL_HZ=$XTAL -I$MPC -c "$MPC/flash_nvm.c" \
-        -o "$OUT/flash_nvm_host.o" \
-        && "$HOSTCXX" -std=c++17 -O2 -Wall -Wextra -Werror -DE83_XTAL_HZ=$XTAL -I$MPC -I$PORT -I$OE/src \
-            "$MPC/test_flash_nvm.cpp" "$PORT/nvm_log.cpp" "$OUT/flash_nvm_host.o" -o "$OUT/t_flash_nvm" \
-        && "$OUT/t_flash_nvm" | tail -1 && [ "${PIPESTATUS[0]}" = 0 ] || bad "teste de host do driver da NVM"
+    # Driver: com o portao do apagamento ligado (sequencias completas) e no padrao do alvo (desligado).
+    for v in 1 0; do
+        gcc -std=c99 -Wall -Wextra -Werror -DE83_HOST_TEST -DE83_NVM_ERASE_VERIFIED=$v -DE83_XTAL_HZ=$XTAL -I$MPC \
+            -c "$MPC/flash_nvm.c" -o "$OUT/flash_nvm_host$v.o" \
+            && "$HOSTCXX" -std=c++17 -O2 -Wall -Wextra -Werror -DE83_NVM_ERASE_VERIFIED=$v -DE83_XTAL_HZ=$XTAL -I$MPC \
+                -I$PORT -I$OE/src "$MPC/test_flash_nvm.cpp" "$PORT/nvm_log.cpp" "$OUT/flash_nvm_host$v.o" \
+                -o "$OUT/t_flash_nvm$v" \
+            && "$OUT/t_flash_nvm$v" | tail -1 && [ "${PIPESTATUS[0]}" = 0 ] || bad "teste de host do driver da NVM (portao $v)"
+    done
+    # Contrato de NVM do OpenEMS (nvm_e83.cpp) sobre o log e uma Flash falsa, com o trecho de flush do main.
+    "$HOSTCXX" -std=c++17 -O2 -Wall -Wextra -Werror -DE83_HOST_TEST -I$PORT -I$MPC -I$OE/src \
+        "$PORT/test_nvm_e83.cpp" "$PORT/nvm_e83.cpp" "$PORT/nvm_log.cpp" -o "$OUT/t_nvm_e83" \
+        && "$OUT/t_nvm_e83" | tail -1 && [ "${PIPESTATUS[0]}" = 0 ] || bad "teste de host do contrato de NVM"
 else
     bad "$HOSTCXX ausente: log da NVM sem teste"
 fi
@@ -112,6 +120,8 @@ if command -v qemu-ppc > /dev/null; then
 fi
 "$CXX" $CXXFL -Werror -I$PORT -c "$PORT/nvm_log.cpp" -o "$OUT/obj/nvm_log.o" 2> "$OUT/obj/nvm_log.err" \
     || bad "nvm_log.cpp nao compila para o alvo: $(grep -m3 error "$OUT/obj/nvm_log.err" | tr '\n' ' ')"
+"$CXX" $CXXFL -Werror -I$PORT -I$MPC -c "$PORT/nvm_e83.cpp" -o "$OUT/obj/nvm_e83.o" 2> "$OUT/obj/nvm_e83.err" \
+    || bad "nvm_e83.cpp nao compila para o alvo: $(grep -m3 error "$OUT/obj/nvm_e83.err" | tr '\n' ' ')"
 "$CXX" $CXXFL -Werror $PINC -c "$PORT/etpu_port.cpp" -o "$OUT/obj/etpu_port.o" 2> "$OUT/obj/etpu_port.err" \
     || bad "etpu_port.cpp nao compila: $(grep -m3 error "$OUT/obj/etpu_port.err" | tr '\n' ' ')"
 # main portado do main_stm32.cpp (firmware/openems_main/). Nada do hal/stm32h562 pode entrar: alguns headers de la
@@ -126,7 +136,7 @@ grep -qi 'stm32h562' "$MAIN" && bad "main_e83.cpp menciona stm32h562"
 "$CC" $ARCH -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none -Wl,--orphan-handling=error \
     -T "$MPC/mpc5565_e83.ld" -Wl,--no-undefined -Wl,-Map,"$OUT/e83_openems.map" \
     "$OUT/obj/crt0.o" "$OUT/obj/rt.o" "$OUT/obj/clock.o" "$OUT/obj/flash_biu.o" "$OUT/obj/intc.o" "$OUT/obj/timebase.o" \
-    "$OUT/obj/watchdog.o" "$OUT/obj/sysinfo.o" "$OUT/obj/flash_nvm.o" "$OUT/obj/nvm_log.o" \
+    "$OUT/obj/watchdog.o" "$OUT/obj/sysinfo.o" "$OUT/obj/flash_nvm.o" "$OUT/obj/nvm_log.o" "$OUT/obj/nvm_e83.o" \
     "$E"/etpu_*.o "$OUT/obj/main.o" "$OUT/obj/etpu_port.o" "$OUT/obj/stubs.o" $objs -lgcc -o "$OUT/e83_openems.elf" 2> "$OUT/link.err" \
     || { bad "link: $(grep -m5 -E 'error|undefined|ASSERT|orphan|overflow' "$OUT/link.err" | tr '\n' ' ')"; exit 1; }
 
@@ -157,6 +167,14 @@ for f in e83_tick_isr e83_tick_hook ecu_sched_watchdog_poll; do
     [ -n "$body" ] || bad "funcao $f nao achada no ELF"
     echo "$body" | grep -Eq '<(e83_wdt_kick|iwdg_kick|_Z9iwdg_kickv)>' && bad "$f chama o kick do watchdog (o tick nao pode alimentar)"
 done
+# Portao do apagamento da NVM (mpc5565/flash_nvm.c): no build padrao, apagar e impossivel (a funcao so devolve 0).
+# Liga-se de proposito, depois da bancada, com -DE83_NVM_ERASE_VERIFIED=1 (e esta conferencia muda junto).
+body=$("$OBJDUMP" -d -M raw --no-show-raw-insn "$OUT/e83_openems.elf" \
+       | awk '/<e83_nvm_port_erase_start>:/ { p = 1; next } p && /^$/ { exit } p { print $2 }' | tr '\n' ' ')
+[ "$body" = "addi bclr " ] || bad "e83_nvm_port_erase_start nao e 'return false' (portao do apagamento ligado?): $body"
+# Nenhum construtor estatico: os globais (o log da NVM inclusive) sao inicializados como constantes.
+ia=$("$OBJDUMP" -h "$OUT/e83_openems.elf" | awk '$2 == ".init_array" { print $3 }')
+[ $((16#${ia:-0})) -eq 0 ] || bad ".init_array com $((16#${ia:-0} / 4)) construtor(es): global sem inicializacao constante"
 c=$("$NM" "$OUT/e83_openems.elf" | awk '$3 == "chip_idcode" { print $2 }'); [ "$c" = T ] || bad "chip_idcode nao e o do sysinfo.c (tipo $c)"
 
 # Tamanhos: Flash = secoes carregadas da Flash (imagem da .data inclusa); RAM = .data + .bss contra 80 KB - pilha.

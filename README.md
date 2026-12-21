@@ -104,7 +104,7 @@ O plano cobre: backup / censura / JTAG, mapeamento de pinos, startup (RCHW, TLB,
 11. [x] Teste de link da lógica de motor do OpenEMS na E83 (`firmware/openems_link/`, stubs no lugar da HAL; não executável)
 12. [x] Adaptador eTPU do agendador/CKP (contrato de 69 símbolos), `firmware/openems_port/`: compilado, linkado e com teste de host da parte pura; não executado
 13. [x] Porte do `main` (inicialização e laço do `main_stm32.cpp`), `firmware/openems_main/`: compilado e linkado; não executável até os drivers
-14. [ ] Drivers da E83 para ADC, CAN, NVM, PWM, GPIO e UART (75 funções de HAL em stub) e watchdog do SBC externo. Já feitos: watchdog do núcleo e200z6 e `chip_idcode` (`firmware/mpc5565/watchdog.*`, `sysinfo.*`; não executados no chip)
+14. [ ] Drivers da E83 para ADC, CAN, PWM, GPIO e UART (57 funções de HAL em stub) e watchdog do SBC externo. Já feitos, não executados no chip: watchdog do núcleo e200z6 e `chip_idcode` (`firmware/mpc5565/watchdog.*`, `sysinfo.*`) e a NVM (log de registros em L4/L5: `firmware/openems_port/nvm_e83.cpp`, `nvm_log.*`, `firmware/mpc5565/flash_nvm.*`)
 
 ## Avisos
 

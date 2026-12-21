@@ -1,7 +1,7 @@
 // =============================================================================
 // OpenEMS na E83 (MPC5565, e200z6 a 80 MHz): porte do src/main_stm32.cpp do commit fixado em
 // firmware/openems_link/OPENEMS_COMMIT. NAO EXECUTAVEL AINDA: compilado e linkado (link_openems.sh), mas a HAL
-// do chip (ADC, CAN, NVM, PWM, GPIO auxiliar, UART) ainda e stub que reinicia o chip (e83_openems_stubs.cpp).
+// do chip (ADC, CAN, PWM, GPIO auxiliar, UART) ainda e stub que reinicia o chip (e83_openems_stubs.cpp).
 // No chip, o primeiro stub alcancado e o etb_driver_pins_safe_early (passo 1a).
 //
 // Mesma ordem de inicializacao e mesmos slots do laco (2/10/20/50/100/500 ms, comms e ETB a 2 ms) do original.
@@ -22,6 +22,9 @@
 //     usa 0,8 s). iwdg_kick() chama e83_wdt_kick(); a condicao de kick pelo slot do ETB (g_etb_alive_ms) fica
 //     como no original. Kick nunca no tick (e83_tick_hook): o link_openems.sh confere.
 //   - Causa do ultimo reset (SIU_RSR + TSR[WRS]) capturada no inicio, em e83_last_reset (sysinfo.h).
+//   - NVM: log de registros em L4/L5 (openems_port/nvm_e83.cpp, mpc5565/flash_nvm.c). e83_nvm_flash_init libera
+//     gravar e apagar so com o PLL travado (errata e605). A compactacao do log roda pelo mesmo caminho do flush
+//     adaptativo (motor parado ou compactacao em curso), sem mudar o laco.
 //   - Transporte: UART pela HAL generica (hal/uart.h, stub ate o driver do eSCI) e tuning pelo CAN
 //     (EMS_TUNING_CAN=1 no build); sem USB.
 // =============================================================================
@@ -81,6 +84,7 @@ extern "C" {
 #include "clock.h"
 #include "flash_biu.h"
 #include "intc.h"
+#include "flash_nvm.h"
 #include "sysinfo.h"
 #include "timebase.h"
 #include "watchdog.h"
@@ -196,8 +200,9 @@ static inline void comms_pump() noexcept {
     ems::hal::uart0_tx_poll_nb(16u);
 }
 
-// Ponto de servico do burn de calibracao (o driver de NVM chama durante erase+program, com o laco parado):
-// retaguardas de saida e watchdog vivos.
+// Ponto de servico do burn de calibracao do STM32 (o flash.cpp de la chama durante erase+program, com o laco
+// parado). E83: nada chama hoje. A gravacao da NVM e curta e o apagamento nao bloqueia (openems_port/nvm_e83.cpp);
+// fica para um driver futuro que precise esperar com o laco parado.
 extern "C" void nvm_burn_service_hook() noexcept {
     ::ecu_sched_dwell_watchdog();
     ::ecu_sched_inj_watchdog();
@@ -219,6 +224,7 @@ static void openems_init() noexcept {
     // 1) E83: FMPLL a 80 MHz e wait states da Flash para 80 MHz (no lugar do system_stm32_init).
     g_clock_ok = e83_clock_init() == E83_CLOCK_OK;
     if (g_clock_ok) { e83_flash_biu_init(); }
+    e83_nvm_flash_init(g_clock_ok ? 1 : 0);   // E83: gravar/apagar a NVM so com o PLL travado (errata e605)
 
     // 1a) Saidas em estado seguro antes de qualquer espera.
     ::ecu_sched_outputs_safe_early();

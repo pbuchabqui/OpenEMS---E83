@@ -24,11 +24,6 @@ bool all_ff(const uint8_t* p, uint32_t n) noexcept {
 
 }  // namespace
 
-Log::Log(uint32_t block_size, uint32_t reserve) noexcept
-    : bsize_(block_size), reserve_(reserve), active_(-1), full_(true), want_compact_(false), phase_(Phase::Idle),
-      target_(0u), copy_id_(0u), gen_(0u), max_gen_(0u), wr_(0u), copy_wr_(0u), next_seq_(1u), erase_count_(0u),
-      erase_fail_(0u), lost_(0u), idx_{}, new_idx_{}, buf_{} {}
-
 uint32_t Log::free_bytes() const noexcept { return (active_ < 0 || full_) ? 0u : bsize_ - wr_; }
 
 // Programa len bytes (multiplo de 8) em pedacos que nao cruzam pagina de 32 B, e le cada pedaco de volta: um

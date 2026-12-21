@@ -225,7 +225,8 @@ int main(void)
        Flash nela (a 1a gravacao na bancada e manual, ver flash_nvm.h). */
     e83_nvm_refs[0] = (uintptr_t)e83_nvm_port_read;
     e83_nvm_refs[1] = (uintptr_t)e83_nvm_port_program;
-    e83_nvm_refs[2] = (uintptr_t)e83_nvm_port_erase_start + (uintptr_t)e83_nvm_port_erase_poll;
+    e83_nvm_refs[2] = (uintptr_t)e83_nvm_port_erase_start + (uintptr_t)e83_nvm_port_erase_poll +
+                      (uintptr_t)e83_nvm_port_erase_enabled;
     for (;;) {
         e83_wdt_kick();
         uint32_t t0 = micros();

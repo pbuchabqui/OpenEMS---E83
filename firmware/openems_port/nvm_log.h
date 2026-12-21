@@ -30,6 +30,9 @@ bool e83_nvm_port_program(uint32_t off, const void* src, uint32_t len) noexcept;
 // erase_start: comeca a apagar o bloco blk (0 = A, 1 = B). erase_poll: 0 ocupado, 1 terminou bem, -1 falhou.
 bool e83_nvm_port_erase_start(uint8_t blk) noexcept;
 int8_t e83_nvm_port_erase_poll() noexcept;
+// true se apagar e possivel agora (no alvo: PLL travado e portao E83_NVM_ERASE_VERIFIED). O log nao usa; a cola
+// (nvm_e83.cpp) usa para nao anunciar trabalho que nao pode fazer.
+bool e83_nvm_port_erase_enabled() noexcept;
 }
 
 namespace e83::nvm {
@@ -61,7 +64,11 @@ enum class Status : uint8_t {
 class Log {
 public:
     // block_size: tamanho de cada bloco; reserve: abaixo desse espaco livre a compactacao e pedida.
-    Log(uint32_t block_size, uint32_t reserve) noexcept;
+    // constexpr: um Log global e inicializado como constante (sem construtor no .init_array).
+    constexpr Log(uint32_t block_size, uint32_t reserve) noexcept
+        : bsize_(block_size), reserve_(reserve), active_(-1), full_(true), want_compact_(false), phase_(Phase::Idle),
+          target_(0u), copy_id_(0u), gen_(0u), max_gen_(0u), wr_(0u), copy_wr_(0u), next_seq_(1u), erase_count_(0u),
+          erase_fail_(0u), lost_(0u), idx_{}, new_idx_{}, buf_{} {}
 
     void mount() noexcept;
     // Le os primeiros len bytes do ultimo registro de id (len <= tamanho gravado; o CRC e conferido sobre o registro
@@ -72,6 +79,7 @@ public:
     void service(bool allow_erase) noexcept;
 
     bool erasing() const noexcept { return phase_ == Phase::Erasing; }
+    bool compacting() const noexcept { return phase_ != Phase::Idle; }   // apagamento ou copia em curso
     bool needs_service() const noexcept { return want_compact_ || phase_ != Phase::Idle; }
     bool has(uint8_t id) const noexcept { return id < kMaxIds && idx_[id].off != 0u; }
     int8_t active_block() const noexcept { return active_; }

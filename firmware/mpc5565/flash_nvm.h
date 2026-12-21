@@ -19,6 +19,10 @@
  *   - e83_nvm_port_read liga MSR[EE]: nunca chamar de dentro de secao critica nem de ISR.
  *   - O prefetch da BIU fica desligado durante o apagamento inteiro (ate 5 s): a busca de instrucoes fica mais lenta.
  *     Medir o tempo do laco nesse intervalo na bancada.
+ *   - Apagamento atras do portao E83_NVM_ERASE_VERIFIED (padrao 0): sem ele o log nao compacta nem formata um bloco
+ *     com conteudo, e a NVM cai nos defaults (L4/L5 com dados da GM: nada carrega, nada grava). Ligar depois dos
+ *     itens 1-2 abaixo. O procedimento de gravacao do firmware deve apagar L4/L5; se nao apagar, o primeiro boot
+ *     com o portao ligado apaga (compactacao com o motor parado).
  *   - Bancada, nesta ordem:
  *     1. primeiro um PROGRAMA, nunca um apagamento: um doubleword em 0x0002_0000 e a leitura de volta. Se a ordem
  *        dos bits do LLOCK/LSEL estivesse invertida (E83_NVM_LSEL_A = bit de L0), L4 continuaria travado e o
@@ -46,6 +50,8 @@ bool e83_nvm_port_read(uint32_t off, void *dst, uint32_t len) E83_NOEXCEPT;
 bool e83_nvm_port_program(uint32_t off, const void *src, uint32_t len) E83_NOEXCEPT;
 bool e83_nvm_port_erase_start(uint8_t blk) E83_NOEXCEPT;
 int8_t e83_nvm_port_erase_poll(void) E83_NOEXCEPT;
+/* true se apagar e possivel: PLL travado e E83_NVM_ERASE_VERIFIED = 1 no build. */
+bool e83_nvm_port_erase_enabled(void) E83_NOEXCEPT;
 
 /* Diagnostico: leituras com erro de ECC, operacoes que estouraram o tempo, operacoes com PEG = 0. */
 struct e83_nvm_flash_diag {
