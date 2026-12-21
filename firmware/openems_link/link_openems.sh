@@ -62,7 +62,7 @@ echo "link-openems: OpenEMS $COMMIT: $n fontes de engine/drv/app compilados (bac
 # E83: crt0, runtime, HAL e eTPU (mesmos fontes do check.sh).
 "$CC" $ARCH -Wa,-mregnames -x assembler-with-cpp -I"$MPC" -c "$MPC/crt0.S" -o "$OUT/obj/crt0.o" || bad "crt0.S"
 "$CC" $ARCH -std=c99 -Wall -Wextra -Werror -fno-builtin -fno-tree-loop-distribute-patterns -c "$MPC/rt.c" -o "$OUT/obj/rt.o" || bad "rt.c"
-for n in clock flash_biu intc timebase watchdog sysinfo; do "$CC" $CFL -c "$MPC/$n.c" -o "$OUT/obj/$n.o" || bad "$n.c"; done
+for n in clock flash_biu intc timebase watchdog sysinfo flash_nvm; do "$CC" $CFL -c "$MPC/$n.c" -o "$OUT/obj/$n.o" || bad "$n.c"; done
 E="$OUT/etpu"; mkdir -p "$E"
 cp ../etpu/lib/*.c ../etpu/lib/*.h ../etpu/e83/etpu_init.c ../etpu/e83/*.h "$E/"
 for n in etpu_util etpu_crank etpu_cam etpu_fuel etpu_spark etpu_knock etpu_init; do
@@ -91,11 +91,17 @@ else
     echo "link-openems: qemu-ppc ausente: camada pura testada so no x86"
 fi
 # Log de registros da NVM (firmware/openems_port/nvm_log.*): teste contra uma Flash falsa com queda de energia
-# injetada em cada operacao (x86) e numa amostra de 1 em 17 (qemu-ppc, big-endian); compilado com as flags do alvo.
+# injetada em cada operacao (x86) e numa amostra de 1 em 17 (qemu-ppc, big-endian); compilado com as flags do alvo e
+# linkado com o driver (mpc5565/flash_nvm.c), que o teste de host confere contra um modelo do modulo de Flash.
 if command -v "$HOSTCXX" > /dev/null; then
     "$HOSTCXX" -std=c++17 -O2 -Wall -Wextra -Werror -I$PORT -I$OE/src "$PORT/test_nvm_log.cpp" "$PORT/nvm_log.cpp" \
         -o "$OUT/t_nvm_host" && "$OUT/t_nvm_host" | tail -1 && [ "${PIPESTATUS[0]}" = 0 ] \
         || bad "teste de host do log da NVM (x86)"
+    gcc -std=c99 -Wall -Wextra -Werror -DE83_HOST_TEST -DE83_XTAL_HZ=$XTAL -I$MPC -c "$MPC/flash_nvm.c" \
+        -o "$OUT/flash_nvm_host.o" \
+        && "$HOSTCXX" -std=c++17 -O2 -Wall -Wextra -Werror -DE83_XTAL_HZ=$XTAL -I$MPC -I$PORT -I$OE/src \
+            "$MPC/test_flash_nvm.cpp" "$PORT/nvm_log.cpp" "$OUT/flash_nvm_host.o" -o "$OUT/t_flash_nvm" \
+        && "$OUT/t_flash_nvm" | tail -1 && [ "${PIPESTATUS[0]}" = 0 ] || bad "teste de host do driver da NVM"
 else
     bad "$HOSTCXX ausente: log da NVM sem teste"
 fi
@@ -120,7 +126,7 @@ grep -qi 'stm32h562' "$MAIN" && bad "main_e83.cpp menciona stm32h562"
 "$CC" $ARCH -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none -Wl,--orphan-handling=error \
     -T "$MPC/mpc5565_e83.ld" -Wl,--no-undefined -Wl,-Map,"$OUT/e83_openems.map" \
     "$OUT/obj/crt0.o" "$OUT/obj/rt.o" "$OUT/obj/clock.o" "$OUT/obj/flash_biu.o" "$OUT/obj/intc.o" "$OUT/obj/timebase.o" \
-    "$OUT/obj/watchdog.o" "$OUT/obj/sysinfo.o" \
+    "$OUT/obj/watchdog.o" "$OUT/obj/sysinfo.o" "$OUT/obj/flash_nvm.o" "$OUT/obj/nvm_log.o" \
     "$E"/etpu_*.o "$OUT/obj/main.o" "$OUT/obj/etpu_port.o" "$OUT/obj/stubs.o" $objs -lgcc -o "$OUT/e83_openems.elf" 2> "$OUT/link.err" \
     || { bad "link: $(grep -m5 -E 'error|undefined|ASSERT|orphan|overflow' "$OUT/link.err" | tr '\n' ' ')"; exit 1; }
 

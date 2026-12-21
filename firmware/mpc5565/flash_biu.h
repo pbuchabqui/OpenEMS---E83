@@ -50,6 +50,10 @@
 extern "C" {
 #endif
 void e83_flash_biu_init(void);
+/* Liga (on != 0) ou desliga o prefetch da BIU, mantendo os buffers de linha e os wait states. O RM (nota do BFEN,
+ * 13.4.1.10) pede o prefetch desligado ao comecar uma gravacao ou apagamento, que invalida os buffers; a NVM
+ * (flash_nvm.c) desliga antes e religa depois. So depois de e83_flash_biu_init. */
+void e83_flash_biu_prefetch(int on);
 #ifdef __cplusplus
 }
 #endif

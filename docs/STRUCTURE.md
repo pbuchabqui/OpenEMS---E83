@@ -9,9 +9,9 @@ OpenEMS---E83/
 │   ├── comparacao_openems_ms42.md
 │   └── planejamento.md
 ├── firmware/
-│   ├── mpc5565/          # boot, clock, flash, INTC, base de tempo, watchdog, ID do chip, linker, check.sh
+│   ├── mpc5565/          # boot, clock, flash, INTC, base de tempo, watchdog, ID do chip, driver da NVM, linker, check.sh
 │   ├── openems_link/     # teste de link do OpenEMS (commit fixo) com stubs
-│   ├── openems_port/     # adaptador eTPU do agendador/CKP do OpenEMS
+│   ├── openems_port/     # adaptador eTPU do agendador/CKP do OpenEMS, log de registros da NVM
 │   ├── openems_main/     # main do OpenEMS portado (linkado, não executável)
 │   ├── etpu1/            # headers gerados AN4907 (DO NOT EDIT)
 │   └── etpu/

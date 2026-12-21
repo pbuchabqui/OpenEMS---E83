@@ -25,8 +25,7 @@
  *     roda com EE=1, e o tratador do IVOR2 so pula a instrucao se SRR0 estiver dentro da rotina de leitura da NVM
  *     (o resto vai para o e83_trap).
  *   - Ler um doubleword apagado da 0xFF sem erro de ECC: o fim do log depende disso. O RM nao diz isso com
- *     todas as letras [nao verificado no RM]; e o que a emulacao de EEPROM da NXP para MPC55xx pressupoe.
- *     Confirmar na bancada.
+ *     todas as letras [nao verificado no RM]. Confirmar na bancada (flash_nvm.h).
  *   - BAM: ele procura o RCHW no inicio de cada um dos seis blocos do espaco baixo (RM Tabela 4-10), comecando
  *     por L0. O cabecalho do bloco da NVM nunca tem 0x5A no byte 1 (E83_NVM_BLOCK_MAGIC), para nao parecer RCHW.
  */
@@ -60,5 +59,5 @@
 E83_NVM_SA(E83_NVM_BLOCK_B == E83_NVM_BLOCK_A + E83_NVM_BLOCK_SIZE, "A e B contiguos");
 E83_NVM_SA(E83_NVM_BLOCK_A == 0x00020000u && E83_NVM_BLOCK_B == 0x00030000u, "L4/L5 da RM Tabela 13-3");
 E83_NVM_SA(E83_NVM_BLOCK_B + E83_NVM_BLOCK_SIZE == E83_FLASH_CODE_BASE, "NVM termina onde o codigo comeca (M0)");
-E83_NVM_SA(((E83_NVM_BLOCK_MAGIC >> 16) & 0xFFu) != 0x5Au, "cabecalho do bloco pareceria um RCHW para o BAM");
+E83_NVM_SA((uint8_t)(E83_NVM_BLOCK_MAGIC >> 16) != (uint8_t)0x5Au, "cabecalho do bloco pareceria um RCHW para o BAM");
 E83_NVM_SA((E83_NVM_BLOCK_SIZE % E83_NVM_PAGE) == 0u, "bloco em paginas inteiras");

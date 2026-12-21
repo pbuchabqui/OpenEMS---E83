@@ -112,14 +112,24 @@ dlma=$((16#$(sec .data 5))); dsz=$((16#$(sec .data 3)))
 [ "$dlma" -eq $((16#$(sym _sidata))) ] || bad "_sidata difere da LMA da .data"
 [ "$dlma" -ge $((16#$(sec .init_array 4) + 16#$(sec .init_array 3))) ] || bad "LMA da .data sobrepoe a .init_array"
 [ $((dlma + dsz)) -le $((2 * 1024 * 1024 - 64)) ] || bad "imagem da .data passa do fim da Flash"
+# IVOR2: so a leitura protegida da NVM retoma; o resto vai para o e83_trap. O endereco comparado e o lwz da copia.
+"$OBJDUMP" -d "$OUT/e83.elf" | awk '/<e83_vec_dsi>:/ { getline; print; exit }' | grep -q '<e83_dsi_isr>' \
+    || bad "e83_vec_dsi nao desvia para e83_dsi_isr"
+dsi=$("$OBJDUMP" -d -M raw --no-show-raw-insn "$OUT/e83.elf" | awk '/<e83_dsi_isr>:/ { p = 1; next } p && /^$/ { exit } p')
+echo "$dsi" | grep -q '<e83_trap>' || bad "e83_dsi_isr nao cai no e83_trap fora da leitura protegida"
+ld=$((16#$(sym e83_nvm_safe_ld)))
+echo "$dsi" | grep -q "addis[[:space:]]\+r4,0,$(( (ld + 0x8000) >> 16 ))\$" || bad "e83_dsi_isr nao compara com e83_nvm_safe_ld (parte alta)"
+echo "$dsi" | grep -q "addi[[:space:]]\+r4,r4,$(( ((ld & 0xFFFF) ^ 0x8000) - 0x8000 ))\$" || bad "e83_dsi_isr nao compara com e83_nvm_safe_ld (parte baixa)"
+"$OBJDUMP" -d -M raw --no-show-raw-insn --start-address=$ld --stop-address=$((ld + 4)) "$OUT/e83.elf" \
+    | grep -q 'lwz[[:space:]]\+r7,0(r3)' || bad "e83_nvm_safe_ld nao e o lwz da copia"
 [ $((16#$(sec .bss 4))) -eq $((16#$(sym _sbss))) ] || bad "_sbss difere do inicio da .bss"
 [ $((16#$(sym __init_array_end) - 16#$(sym __init_array_start))) -eq 4 ] || bad "esperado 1 construtor na .init_array"
 
 # 4 e 5. Auditoria de um ELF: mnemonicos contra a Tabela 3-9 do e200z6 e SPRs contra a lista conferida.
 grep -v '^#' e200z6_mnemonics.txt | sort -u > "$OUT/z6.txt"
 # SPRs da Fig. 3-2 do RM/CORE que o codigo usa (1/8/9 = XER/LR/CTR, que o modo cru mostra como mtspr/mfspr;
-# 22/54 = DEC/DECAR, 268/269 = leitura de TBL/TBU, 336/340 = TSR/TCR).
-ok_spr=" 1 8 9 22 26 27 54 63 268 269 284 285 336 340 400 401 402 403 404 405 406 407 408 410 411 412 413 414 415 528 529 530 572 1008 1013 "
+# 22/54 = DEC/DECAR, 268/269 = leitura de TBL/TBU, 336/340 = TSR/TCR, 272-274 = SPRG0-2 do e83_dsi_isr, CORE 2.8).
+ok_spr=" 1 8 9 22 26 27 54 63 268 269 272 273 274 284 285 336 340 400 401 402 403 404 405 406 407 408 410 411 412 413 414 415 528 529 530 572 1008 1013 "
 audit() {   # $1 = ELF, $2 = arquivo de saida com os mnemonicos
     # O objdump chama de "sync" o opcode 0x7C0004AC, que no e200z6 e o msync (Tabela 3-9). So esse encoding vira
     # msync; qualquer outro sync (lwsync = 0x7C2004AC, por exemplo) fica com o nome e reprova.
@@ -179,12 +189,14 @@ cat > "$E/main_etpu.c" <<'EOF2'
 #include "watchdog.h"
 #include "sysinfo.h"
 #include "nvm_layout.h"
+#include "flash_nvm.h"
 int32_t e83_etpu_init(void);
 void e83_etpu_start(void);
 void e83_trap(void) __attribute__((noreturn));
 volatile int32_t e83_clock_err;
 volatile int32_t e83_etpu_err;
 volatile uint32_t e83_sw0_count;
+volatile uintptr_t e83_nvm_refs[3];
 static void sw0_isr(void) { e83_intc_sw_clear(0u); e83_sw0_count = e83_sw0_count + 1u; }
 int main(void)
 {
@@ -194,6 +206,7 @@ int main(void)
         e83_trap();
     }
     e83_flash_biu_init();
+    e83_nvm_flash_init(1);   /* PLL travado e BIU ajustada: libera gravar/apagar a NVM (errata e605) */
     /* Com o clock final: base de tempo, handlers do INTC e so entao MSR[EE] (o crt0 sai com EE = 0). */
     e83_reset_cause_capture();
     e83_timebase_init();
@@ -208,6 +221,11 @@ int main(void)
     e83_irq_enable();
     e83_intc_sw_raise(0u);
     e83_wdt_set_period(E83_WDT_N_RUN);
+    /* NVM: so referencias para o link e a auditoria. Esta imagem e a de bring-up: nada de gravar nem apagar a
+       Flash nela (a 1a gravacao na bancada e manual, ver flash_nvm.h). */
+    e83_nvm_refs[0] = (uintptr_t)e83_nvm_port_read;
+    e83_nvm_refs[1] = (uintptr_t)e83_nvm_port_program;
+    e83_nvm_refs[2] = (uintptr_t)e83_nvm_port_erase_start + (uintptr_t)e83_nvm_port_erase_poll;
     for (;;) {
         e83_wdt_kick();
         uint32_t t0 = micros();
@@ -224,7 +242,7 @@ objs="$OUT/crt0.o"
 "$CC" $ARCH -std=c99 -Wall -Wextra -Werror -fno-builtin -fno-tree-loop-distribute-patterns -c rt.c -o "$E/rt.o" \
     || bad "rt.c nao compila"
 objs="$objs $E/rt.o"
-for n in clock flash_biu intc timebase watchdog sysinfo; do
+for n in clock flash_biu intc timebase watchdog sysinfo flash_nvm; do
     "$CC" $ARCH -std=c99 -Wall -Wextra -Werror -I. -DE83_XTAL_HZ=$XTAL_CHECK -c $n.c -o "$E/$n.o" || bad "$n.c nao compila"
     objs="$objs $E/$n.o"
 done

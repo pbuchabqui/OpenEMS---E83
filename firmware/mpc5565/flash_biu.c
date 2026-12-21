@@ -34,3 +34,16 @@ void e83_flash_biu_init(void)
         __asm__ volatile("wrteei 1" ::: "memory");
     }
 }
+
+void e83_flash_biu_prefetch(int on)
+{
+    uint32_t msr;
+    __asm__ volatile("mfmsr %0" : "=r"(msr));
+    __asm__ volatile("wrteei 0" ::: "memory");
+    void (*volatile ram_write)(volatile uint32_t *, uint32_t, uint32_t) = e83_flash_biucr_write_ram;
+    __asm__ volatile("msync\n\tisync" ::: "memory");
+    ram_write((volatile uint32_t *)FLASH_BIUCR_ADDR, E83_BIUCR_STEP1, on ? E83_BIUCR_STEP2 : E83_BIUCR_STEP1);
+    if (msr & 0x8000u) {
+        __asm__ volatile("wrteei 1" ::: "memory");
+    }
+}

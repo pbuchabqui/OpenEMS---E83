@@ -221,7 +221,10 @@ e83_vectors:
     .endm
     VEC e83_vec_critical
     VEC e83_vec_machine_check
-    VEC e83_vec_dsi
+    .balign 16
+    .globl  e83_vec_dsi
+e83_vec_dsi:
+    b       e83_dsi_isr
     VEC e83_vec_isi
     .balign 16
     .globl  e83_vec_external
@@ -263,6 +266,54 @@ e83_trap:
     msync
 1:  b       1b                      /* o reset chega em poucos ciclos */
 #endif
+
+/* DSI (IVOR2) da leitura protegida da NVM (flash_nvm.c). Com MSR[EE] = 1, um erro de ECC nao corrigivel numa
+ * leitura de dados vira DSI preciso: SRR0 = a instrucao de load, ESR[XTE] (adendo do RM Rev. 2; CORE Tabela 5-10).
+ * Se SRR0 for o lwz de e83_nvm_safe_copy, pula a instrucao e liga r6 (o flag de erro da rotina); qualquer outro
+ * DSI vai para o e83_trap. Usa SPRG0-2 como rascunho (nada mais usa). r6 so e tocado depois da comparacao. */
+    .section .text.trap, "ax"
+    .globl  e83_dsi_isr
+    .type   e83_dsi_isr, @function
+e83_dsi_isr:
+    mtspr   272, r3                 /* SPRG0 */
+    mtspr   273, r4                 /* SPRG1 */
+    mfcr    r4
+    mtspr   274, r4                 /* SPRG2 = CR */
+    mfspr   r3, 26                  /* SRR0 */
+    lis     r4, e83_nvm_safe_ld@ha
+    addi    r4, r4, e83_nvm_safe_ld@l
+    cmplw   r3, r4
+    bne     1f
+    addi    r3, r3, 4
+    mtspr   26, r3                  /* retoma na instrucao seguinte ao lwz */
+    mfspr   r4, 274
+    mtcrf   0xFF, r4
+    mfspr   r4, 273
+    mfspr   r3, 272
+    li      r6, 1
+    rfi
+1:  b       e83_trap
+
+/* uint32_t e83_nvm_safe_copy(const volatile uint32_t *src, uint32_t *dst, uint32_t nwords): copia nwords (>= 1)
+ * palavras; devolve 0, ou 1 se alguma leitura deu DSI (a palavra copiada fica indefinida). Chamar com MSR[EE] = 1:
+ * com EE = 0 o erro vira machine check, impreciso, e o e83_trap reinicia. */
+    .section .text, "ax"
+    .globl  e83_nvm_safe_copy
+    .type   e83_nvm_safe_copy, @function
+e83_nvm_safe_copy:
+    li      r6, 0
+    mtctr   r5
+2:
+    .globl  e83_nvm_safe_ld
+e83_nvm_safe_ld:
+    lwz     r7, 0(r3)
+    stw     r7, 0(r4)
+    addi    r3, r3, 4
+    addi    r4, r4, 4
+    bdnz    2b
+    mr      r3, r6
+    blr
+    .size   e83_nvm_safe_copy, . - e83_nvm_safe_copy
 
 /* Frame de 80 B: r0, r3-r12, cr, lr, ctr, xer, srr0, srr1 (SysV: r3-r12 volateis). Sem SPE no build
  * (-msoft-float, MSR[SPE] = 0), entao a metade alta dos GPRs nao precisa ser salva. 80 e multiplo de 16: a pilha
