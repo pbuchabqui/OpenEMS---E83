@@ -519,3 +519,28 @@ Nesta etapa, a lógica de controle do seu projeto STM32 é conectada aos perifé
   - **Stubs (`e83_openems_stubs.cpp`):** incluem os headers do OpenEMS que declaram cada símbolo, então o compilador confere tipos de retorno e de variável (a mangling não confere). Cada função chama `e83_trap()`, que reinicia o chip se um stub rodar. Testado uma vez à mão: tirar um stub dá `undefined reference` e trocar um tipo não compila.
   - **Não executável:** o `main` do teste (`e83_link_main.c`) sobe só clock, Flash, base de tempo e `EE`. A inicialização e o laço de 2/10/100 ms do `main_stm32.cpp` (965 linhas, com USB/UART/SysTick do STM32) ainda não foram portados.
   - **A RAM medida não inclui** o estado que o `main` portado e o adaptador eTPU vão acrescentar.
+- **Adaptador eTPU do agendador/CKP do OpenEMS (2026-12-21):** `firmware/openems_port/`. Implementa os 69 símbolos do contrato (mais os que o `main` portado vai chamar: `ECU_Hardware_Init`, `ckp_stall_poll`, `ecu_sched_on_stall`, `ckp_set_cmp_ref_half`, `ckp_get_cam_lost_count`). **Compilado e linkado, NÃO executado**; a cola nunca rodou.
+  - **Duas camadas.** `etpu_port_math.h` é pura (conversões, estados, decodificação do came), com teste de host (`test_etpu_port_math.cpp`, 72 casos, x86 e `qemu-ppc` big-endian) rodado pelo `link_openems.sh`. `etpu_port.cpp` é a cola que lê e escreve o eTPU pela API AN4907.
+  - **Constantes compartilhadas.** Base de tempo, roda 60-2, PMS e canais saíram do `etpu_init.c` para `firmware/etpu/e83/etpu_e83_cfg.h`. As instâncias e configurações ficam declaradas em `etpu_e83.h`. O adaptador usa os mesmos valores.
+  - **Unidades.** O `ECU_SCHED_CLOCK_HZ` do OpenEMS é fixo em 62,5 MHz (`ecu_sched.h`, não se edita). Por isso dwell e largura de injeção chegam em ticks de 16 ns e vão ao TCR1 (40 MHz) pela razão exata 16/25, saturados em 24 bits. O `engine_ticks()` sai do TB de 80 MHz pela razão exata 25/32. O ângulo usa 0,1° = 5/3 tick de TCR2 (0,06°/tick). `static_assert` em todas as razões.
+  - **Ângulo.** TCR2 = ângulo de motor do OpenEMS: 0 = PMS de compressão do cilindro 0. Os PMS do `etpu_init.c` (1-3-4-2, cilindro k = cilindro k-1 do OpenEMS) batem com `kFiringOrder {0,2,3,1}`. O `tcr2_adjustment` do `set_sync` = `trigger_tooth0_engine_deg × 10 + trigger_fine_x10`, mais 360° conforme a volta. Se a calibração do gatilho mudar com o motor sincronizado, o deslocamento entra nos ângulos de saída (`output_shift_x10`), sem novo sincronismo.
+  - **Dono único do estado.** `fs_etpu_crank_get_states` e `fs_etpu_cam_get_states` zeram os erros no eTPU e os acumulam na struct. Por isso toda leitura passa por um `refresh()` com `MSR[EE] = 0` sobre uma struct persistente, e cada consumidor limpa só o bit que tratou. O `ERR_STALL` é consumido só por `ckp_stall_poll`.
+  - **Sincronismo.** IRQ do CRANK na fonte 68 do INTC (canal n = 68 + n, RM Tabela 10-9). Em `PRE_FULL_SYNC`, `decode_cam_log` exige exatamente uma borda na polaridade usada. Sem borda ou com mais de uma, não sincroniza, e o CRANK refaz o log. **Não copiamos o demo AN4908**, que tem `~(x & mask)` (sempre verdadeiro) no teste de fase. O padrão real do came da E83 é **[BANCADA]**; só essa função muda.
+  - **RPM.** O RPM volta a volta vem do intervalo entre IRQs do CRANK em `FULL_SYNC` (um por ciclo, mesmo dente), medido em `engine_ticks()`. O primeiro intervalo depois da entrada em `FULL_SYNC` é descartado.
+  - **Saídas.** FUEL e SPARK são reescritos por cilindro só quando algo muda, a partir do `commit_calibration`, no contexto do laço e nunca no IRQ. HSR ocupado deixa o valor pendente para o próximo commit. O `compensation_time` do FUEL passou a 0: o OpenEMS já soma o tempo morto ao pulso.
+  - **Diferenças em relação ao backend TIM5:**
+    - Sem pré-sincronismo: injeção e centelha só em `FULL_SYNC`, então a partida perde as voltas de wasted spark e de injeção simultânea.
+    - Corte por cilindro = `generation_disable` do canal; o pulso em curso termina, como o contrato pede.
+    - Multi-spark: `multi_on_time` recebe o dwell entre centelhas; o limite ATDC é ignorado.
+    - Prime pulse e teste de saídas são no-op contados. Não reiniciam o chip, porque vêm de comando da UI.
+    - Janela do came e skip após silêncio são ignorados (a biblioteca não traz `update_cam_window`).
+    - A polaridade do CRANK é fixa no `etpu_init.c`; a do came vale na decodificação.
+    - Diagnósticos só do backend de software (fila, osciloscópio, contadores de pino, `gap_diag`) devolvem zero.
+    - `g_diag_isr_count` é uma cota inferior das bordas (mudanças vistas pelo laço), com `g_diag_last_*_edge_tick` em `engine_ticks()`.
+  - **IRQs mascarados.** CAM e KNOCK têm o CIE ligado no `etpu_init.c`, mas a fonte no INTC fica com prioridade 0 e não interrompe.
+  - **[BANCADA] Pendências:**
+    - Pads (SIU_PCR) de CRANK/CAM/FUEL/SPARK, que dependem da matriz de pinos; `ecu_sched_outputs_safe_early` fica vazio até lá.
+    - Padrão do came.
+    - Polaridades.
+    - Conferir no motor que o `tcr2_adjustment` põe o PMS do cilindro 0 no TCR2 0.
+  - **Tamanho.** Com o adaptador, o teste de link dá Flash 178.428 B (8%) e RAM 41.840 B (56% dos 72 KB fora a pilha). São 100 mnemônicos, todos do e200z6. Os stubs ficam só com as 62 funções de HAL e as 4 variáveis do `main`.

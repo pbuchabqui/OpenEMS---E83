@@ -153,7 +153,7 @@ for n in etpu_util etpu_crank etpu_cam etpu_fuel etpu_spark etpu_knock; do
 done
 [ -f "$LIB/etpu_struct.h" ] && cp "$LIB/etpu_struct.h" "$E/etpu_struct.h"
 [ -f "$E83DIR/etpu_init.c" ] || bad "fonte etpu_init.c nao achado em firmware/etpu/e83/"
-cp "$E83DIR/etpu_init.c" "$E/etpu_init.c"
+cp "$E83DIR/etpu_init.c" "$E83DIR"/*.h "$E/"
 for n in etpu_util.c etpu_crank.c etpu_cam.c etpu_fuel.c etpu_spark.c etpu_knock.c etpu_init.c; do
     [ -f "$E/$n" ] || bad "fonte $n ausente apos copia de firmware/etpu/"
 done

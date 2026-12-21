@@ -33,6 +33,7 @@ firmware/
   etpu/e83/           → etpu_init.c da placa E83
   mpc5565/            → crt0.S, linker, clock, flash_biu, intc, timebase, check.sh
   openems_link/       → teste de link do OpenEMS (commit fixo) com stubs; precisa de OPENEMS_DIR
+  openems_port/       → adaptador eTPU do agendador/CKP do OpenEMS (não executado)
 public/assets/aistudio/  → plano completo e PDF de análise (export AI Studio)
 src/                  → scaffold React (AI Studio) — não usado pelo firmware
 ```
@@ -99,8 +100,9 @@ O plano cobre: backup / censura / JTAG, mapeamento de pinos, startup (RCHW, TLB,
 9. [x] INTC (handlers registrados em tempo de execução) e base de tempo (tick pelo decrementer, `millis()`/`micros()`)
 10. [ ] SIU e eQADC (depois da matriz de pinos)
 11. [x] Teste de link da lógica de motor do OpenEMS na E83 (`firmware/openems_link/`, stubs no lugar da HAL; não executável)
-12. [ ] Adaptador eTPU do agendador/CKP (contrato de 69 símbolos) e porte do `main`
-13. [ ] Drivers da E83 para ADC, CAN, NVM, PWM e GPIO (62 funções de HAL em stub)
+12. [x] Adaptador eTPU do agendador/CKP (contrato de 69 símbolos), `firmware/openems_port/`: compilado, linkado e com teste de host da parte pura; não executado
+13. [ ] Porte do `main` (inicialização e laço do `main_stm32.cpp`)
+14. [ ] Drivers da E83 para ADC, CAN, NVM, PWM e GPIO (62 funções de HAL em stub)
 
 ## Avisos
 

@@ -3,7 +3,8 @@
 #
 # Compila os fontes de engine/drv/app do OpenEMS (os mesmos 40 da passada 1 do tools/mpc5674_check.sh do OpenEMS:
 # ENGINE_SRC + DRV_SRC + APP_SRC do Makefile, menos o backend TIM5 ecu_sched.cpp e ckp.cpp) com as flags da E83 e
-# linka com o crt0 + HAL da E83 + eTPU + stubs (e83_openems_stubs.cpp, que reiniciam o chip se rodarem). Mede
+# linka com o crt0 + HAL da E83 + eTPU + o adaptador eTPU do CKP/agendador (firmware/openems_port/) + stubs da HAL
+# que falta (e83_openems_stubs.cpp, que reiniciam o chip se rodarem). Mede
 # Flash e RAM contra 2 MB e 80 KB e audita as instrucoes contra o e200z6 (mesma auditoria do check.sh).
 #
 # O OpenEMS vem de um commit fixo (OPENEMS_COMMIT), extraido com git archive: edicoes nao commitadas no repo do
@@ -63,10 +64,29 @@ echo "link-openems: OpenEMS $COMMIT: $n fontes de engine/drv/app compilados (bac
 "$CC" $ARCH -std=c99 -Wall -Wextra -Werror -fno-builtin -fno-tree-loop-distribute-patterns -c "$MPC/rt.c" -o "$OUT/obj/rt.o" || bad "rt.c"
 for n in clock flash_biu intc timebase; do "$CC" $CFL -c "$MPC/$n.c" -o "$OUT/obj/$n.o" || bad "$n.c"; done
 E="$OUT/etpu"; mkdir -p "$E"
-cp ../etpu/lib/*.c ../etpu/lib/*.h ../etpu/e83/etpu_init.c "$E/"
+cp ../etpu/lib/*.c ../etpu/lib/*.h ../etpu/e83/etpu_init.c ../etpu/e83/*.h "$E/"
 for n in etpu_util etpu_crank etpu_cam etpu_fuel etpu_spark etpu_knock etpu_init; do
     "$CC" $CFL -Wno-error=cpp -I"$E" -I../etpu1 -c "$E/$n.c" -o "$E/$n.o" 2> "$E/$n.err" || bad "$n.c: $(grep -m1 error "$E/$n.err")"
 done
+# Adaptador eTPU do contrato de CKP/agendador (firmware/openems_port/): camada pura testada no host (x86 e, se
+# houver, qemu-ppc big-endian) e a cola compilada como o resto do OpenEMS, com -Werror.
+PORT=../openems_port
+HOSTCXX=${HOSTCXX:-g++}
+PINC="-I$PORT -I$E -I../etpu1 -I$MPC -DE83_XTAL_HZ=$XTAL"
+if command -v "$HOSTCXX" > /dev/null; then
+    "$HOSTCXX" -std=c++17 -Wall -Wextra -Werror $PINC "$PORT/test_etpu_port_math.cpp" -o "$OUT/t_port_host" \
+        && "$OUT/t_port_host" || bad "teste de host da camada pura do adaptador (x86)"
+else
+    bad "$HOSTCXX ausente: camada pura do adaptador sem teste"
+fi
+if command -v qemu-ppc > /dev/null; then
+    "$CXX" -static -std=c++17 -Wall -Wextra -Werror $PINC "$PORT/test_etpu_port_math.cpp" -o "$OUT/t_port_ppc" \
+        && qemu-ppc "$OUT/t_port_ppc" || bad "teste da camada pura do adaptador no qemu-ppc"
+else
+    echo "link-openems: qemu-ppc ausente: camada pura testada so no x86"
+fi
+"$CXX" $CXXFL -Werror $PINC -c "$PORT/etpu_port.cpp" -o "$OUT/obj/etpu_port.o" 2> "$OUT/obj/etpu_port.err" \
+    || bad "etpu_port.cpp nao compila: $(grep -m3 error "$OUT/obj/etpu_port.err" | tr '\n' ' ')"
 "$CC" $CFL -c e83_link_main.c -o "$OUT/obj/main.o" || bad "e83_link_main.c"
 [ "$fail" = 0 ] || exit 1
 
@@ -74,7 +94,7 @@ done
 "$CC" $ARCH -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none -Wl,--orphan-handling=error \
     -T "$MPC/mpc5565_e83.ld" -Wl,--no-undefined -Wl,-Map,"$OUT/e83_openems.map" \
     "$OUT/obj/crt0.o" "$OUT/obj/rt.o" "$OUT/obj/clock.o" "$OUT/obj/flash_biu.o" "$OUT/obj/intc.o" "$OUT/obj/timebase.o" \
-    "$E"/etpu_*.o "$OUT/obj/main.o" "$OUT/obj/stubs.o" $objs -lgcc -o "$OUT/e83_openems.elf" 2> "$OUT/link.err" \
+    "$E"/etpu_*.o "$OUT/obj/main.o" "$OUT/obj/etpu_port.o" "$OUT/obj/stubs.o" $objs -lgcc -o "$OUT/e83_openems.elf" 2> "$OUT/link.err" \
     || { bad "link: $(grep -m5 -E 'error|undefined|ASSERT|orphan|overflow' "$OUT/link.err" | tr '\n' ' ')"; exit 1; }
 
 u=$("$NM" -u "$OUT/e83_openems.elf"); [ -z "$u" ] || bad "indefinidos: $u"
@@ -104,5 +124,5 @@ ram=$((16#$(sz .data) + 16#$(sz .bss)))
 echo "link-openems: $(wc -l < "$OUT/mnem.txt") mnemonicos distintos, todos do e200z6: $([ -z "$fora" ] && echo sim || echo NAO)"
 echo "link-openems: Flash $flash B de $((2 * 1024 * 1024 - 64)) B ($((flash * 100 / (2 * 1024 * 1024)))%); RAM .data+.bss $ram B de $((80 * 1024 - 8 * 1024)) B fora a pilha de 8 KB ($((ram * 100 / (72 * 1024)))%)"
 echo "link-openems: $OUT/e83_openems.elf (mapa em $OUT/e83_openems.map)"
-[ "$fail" = 0 ] && echo "link-openems: OK (link e auditoria; stubs no lugar da HAL e do agendador, NAO executavel)"
+[ "$fail" = 0 ] && echo "link-openems: OK (link e auditoria; adaptador eTPU no lugar do agendador/CKP, stubs no lugar da HAL; NAO executavel)"
 exit $fail
