@@ -11,9 +11,9 @@
  *     quando o calculo muda (commit_calibration).
  *
  * Dono unico do estado do eTPU: fs_etpu_crank_get_states e fs_etpu_cam_get_states ZERAM os flags de erro no
- * eTPU e os acumulam (|=) na struct passada. Todas as leituras passam por refresh(), com MSR[EE] = 0, sobre uma
- * so struct persistente; cada consumidor limpa so o bit que tratou. Assim nenhum leitor come o ERR_STALL de
- * outro. As escritas em FUEL/SPARK so acontecem no contexto do laco (nunca no IRQ).
+ * eTPU. O do CRANK os acumula (|=) na struct passada; o do CAM sobrescreve (=). Todas as leituras passam por
+ * refresh(), com MSR[EE] = 0, sobre uma so struct persistente; cada consumidor limpa so o bit que tratou, e o
+ * erro do CAM e tratado no proprio refresh(). Assim nenhum leitor come o ERR_STALL de outro. As escritas em FUEL/SPARK so acontecem no contexto do laco (nunca no IRQ).
  *
  * Unidades: o OpenEMS manda tempos em ticks de 62,5 MHz e angulos em 0,1 grau; o relogio do motor
  * (engine_ticks) e derivado do TB, na mesma unidade. Diagnosticos que o OpenEMS subtrai de engine_ticks()
@@ -56,7 +56,9 @@ constexpr uint8_t kEngPosHalf = FS_ETPU_ENG_POS_FIRST_HALF_SYNC;
 constexpr uint8_t kEngPosPre = FS_ETPU_ENG_POS_PRE_FULL_SYNC;
 constexpr uint8_t kEngPosFull = FS_ETPU_ENG_POS_FULL_SYNC;
 // Piso de partida do contrato (ckp_crank_active): ~130 rpm = dente de 7,7 ms.
-constexpr uint32_t kCrankFloorTcr1 = 10u * 60u * port::kTcr1Hz / port::kTeethPerRev / 1300u;
+constexpr uint32_t kCrankFloorTcr1 =
+    static_cast<uint32_t>(10ull * 60u * port::kTcr1Hz / port::kTeethPerRev / 1300u);  // 64 bits: 2,4e10 nao cabe
+static_assert(kCrankFloorTcr1 == 307692u, "piso de partida: 130 rpm = 307692 ticks de TCR1 por dente");
 // Sem mudanca no CRANK por mais que isto (ticks do agendador): virabrequim parado.
 constexpr uint32_t kActivityTimeoutSched = port::kSchedHz / 10u;  // 100 ms
 
@@ -73,6 +75,7 @@ uint8_t s_prev_state = 0xFFu;
 uint32_t s_prev_period = 0u;
 uint8_t s_prev_counter = 0xFFu;
 uint8_t s_prev_cam_idx = 0u;
+uint8_t s_prev_cycle_counter = 0u;
 
 // ---- sincronismo e came ----
 int32_t s_sync_x10 = 0;          // angulo de motor do dente 0 usado no ultimo set_sync (0,1 grau)
@@ -132,21 +135,39 @@ void refresh() noexcept {
         s_prev_period = g_crank.last_tooth_period;
         s_prev_counter = g_crank.tooth_counter_cycle;
     }
-    // Came em FULL_SYNC: o log e zerado pelo CRANK a cada ciclo; os itens abaixo de log_idx sao do ciclo atual
-    // e estaveis. A borda nova mais recente vira o angulo de came do contrato (VVT, auxiliaries.cpp).
-    if (g_crank.eng_pos_state == kEngPosFull && g_cam.log_idx != s_prev_cam_idx && g_cam.log_idx != 0u &&
-        g_cam.log_idx <= CAM_LOG_SIZE) {
-        const uint32_t item = cam_instance.cpba_log[g_cam.log_idx - 1u];
-        const bool rising = (item & port::kCamLogRising) != 0u;
-        if (rising != s_cmp_falling) {
-            s_cam_edge_x10 = port::cam_edge_x10(static_cast<int32_t>(item & port::kCamLogAngle),
-                                                port::x10_to_tcr2(s_sync_x10));
-            s_cam_edge_seq = s_cam_edge_seq + 1u;
+    // Came em FULL_SYNC. O CRANK zera o log no inicio de cada ciclo (link_cam) e o eTPU copia log_idx para
+    // log_count. Novo ciclo desde a ultima leitura = tooth_counter_cycle voltou ou log_idx recuou. Com uma
+    // borda por ciclo, log_idx fica em 1 quase o ciclo todo: sem a volta do contador, um reset seguido de borda
+    // nova entre duas leituras passaria despercebido. Num ciclo novo, primeiro o fim do ciclo anterior que
+    // ainda nao foi sobrescrito ([max(prev, idx), log_count)), depois o ciclo atual ([0, idx)). Janela de
+    // microssegundos entre a volta do contador e o reset do CAM: a leitura nela repete uma borda (mesmo
+    // angulo), sem perder nenhuma.
+    if (g_crank.eng_pos_state == kEngPosFull) {
+        const uint8_t idx = g_cam.log_idx <= CAM_LOG_SIZE ? g_cam.log_idx : CAM_LOG_SIZE;
+        const uint8_t cnt = g_cam.log_count <= CAM_LOG_SIZE ? g_cam.log_count : CAM_LOG_SIZE;
+        const bool new_cycle = g_crank.tooth_counter_cycle < s_prev_cycle_counter || idx < s_prev_cam_idx;
+        auto take = [now](uint8_t i) noexcept {
+            const uint32_t item = cam_instance.cpba_log[i];
+            const bool rising = (item & port::kCamLogRising) != 0u;
+            if (rising != s_cmp_falling) {
+                s_cam_edge_x10 = port::cam_edge_x10(static_cast<int32_t>(item & port::kCamLogAngle),
+                                                    port::x10_to_tcr2(s_sync_x10));
+                s_cam_edge_seq = s_cam_edge_seq + 1u;
+            }
+            ems::drv::g_diag_cmp_isr_count = ems::drv::g_diag_cmp_isr_count + 1u;
+            ems::drv::g_diag_last_cmp_edge_tick = now;
+        };
+        if (new_cycle) {
+            for (uint8_t i = s_prev_cam_idx > idx ? s_prev_cam_idx : idx; i < cnt; ++i) { take(i); }
+            for (uint8_t i = 0u; i < idx; ++i) { take(i); }
+        } else {
+            for (uint8_t i = s_prev_cam_idx; i < idx; ++i) { take(i); }
         }
-        ems::drv::g_diag_cmp_isr_count = ems::drv::g_diag_cmp_isr_count + 1u;
-        ems::drv::g_diag_last_cmp_edge_tick = now;
+        s_prev_cam_idx = idx;
+    } else {
+        s_prev_cam_idx = g_cam.log_idx <= CAM_LOG_SIZE ? g_cam.log_idx : CAM_LOG_SIZE;
     }
-    s_prev_cam_idx = g_cam.log_idx;
+    s_prev_cycle_counter = g_crank.tooth_counter_cycle;
     if ((g_cam.error & FS_ETPU_CAM_ERROR_ZERO_TRANS) != 0u) {
         if (g_crank.eng_pos_state == kEngPosFull) { ++s_cam_lost_count; }
         g_cam.error = static_cast<uint8_t>(g_cam.error & ~FS_ETPU_CAM_ERROR_ZERO_TRANS);
@@ -213,7 +234,7 @@ void apply_outputs(bool force_off) noexcept {
     for (uint8_t c = 0u; c < 4u; ++c) {
         // FUEL: fim da injecao a eoi_lead_deg antes do PMS de compressao (mesmo sinal do angle_normal_end).
         struct fuel_config_t fc = fuel_config;
-        fc.angle_normal_end = port::x10_to_tcr2(static_cast<int32_t>(si::g_eoi_lead_deg) * 10 + shift);
+        fc.angle_normal_end = port::fuel_end_tcr2(si::g_eoi_lead_deg, shift);
         fc.injection_time = port::sched_to_tcr1(pw);
         const bool fuel_on = on && ((s_inj_inhibit >> c) & 1u) == 0u;
         fc.generation_disable = fuel_on ? FS_ETPU_FUEL_GENERATION_ALLOWED : FS_ETPU_FUEL_GENERATION_DISABLED;

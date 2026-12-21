@@ -94,9 +94,19 @@ constexpr int32_t output_shift_x10(int32_t now_x10, int32_t sync_x10) noexcept {
     const int32_t d = wrap(now_x10 - sync_x10, 7200);
     return d > 3600 ? d - 7200 : d;
 }
-// Fim da centelha (relativo ao PMS, positivo = antes) em TCR2 para um cilindro.
+// Reduz um angulo relativo ao PMS a (-360, 360] graus de TCR2 (centelha: pode cair depois do PMS).
+constexpr int32_t wrap_signed_rev(int32_t t) noexcept {
+    const int32_t w = wrap(t, kCycleTicks);
+    return w > kRevTicks ? w - kCycleTicks : w;
+}
+// Fim da centelha (relativo ao PMS, positivo = antes) em TCR2 para um cilindro, em (-360, 360].
 constexpr int32_t spark_end_tcr2(int32_t advance_x10, int16_t retard_x10, int32_t shift_x10) noexcept {
-    return x10_to_tcr2(advance_x10 - retard_x10 + shift_x10);
+    return wrap_signed_rev(x10_to_tcr2(advance_x10 - retard_x10 + shift_x10));
+}
+// Fim da injecao (relativo ao PMS de compressao, positivo = antes) em TCR2, em [0, 720) como no etpu_init.c
+// (angle_normal_end de 380 graus). eoi_lead_deg vem do OpenEMS ja limitado a [0, 719].
+constexpr int32_t fuel_end_tcr2(uint32_t eoi_lead_deg, int32_t shift_x10) noexcept {
+    return wrap(x10_to_tcr2(static_cast<int32_t>(eoi_lead_deg) * 10 + shift_x10), kCycleTicks);
 }
 // Fase do ciclo pelo angulo atual do TCR2. No OpenEMS a volta PHASE_A sempre comeca no dente 0 em
 // trigger_tooth0 e a PHASE_B em trigger_tooth0 + 360 (ecu_sched_angle.cpp); kCmpRefHalf so diz em qual das

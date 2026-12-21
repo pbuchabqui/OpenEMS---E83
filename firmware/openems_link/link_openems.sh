@@ -69,13 +69,16 @@ for n in etpu_util etpu_crank etpu_cam etpu_fuel etpu_spark etpu_knock etpu_init
     "$CC" $CFL -Wno-error=cpp -I"$E" -I../etpu1 -c "$E/$n.c" -o "$E/$n.o" 2> "$E/$n.err" || bad "$n.c: $(grep -m1 error "$E/$n.err")"
 done
 # Adaptador eTPU do contrato de CKP/agendador (firmware/openems_port/): camada pura testada no host (x86 e, se
-# houver, qemu-ppc big-endian) e a cola compilada como o resto do OpenEMS, com -Werror.
+# houver, qemu-ppc big-endian), cola testada no host contra falsos e compilada como o resto do OpenEMS, -Werror.
 PORT=../openems_port
 HOSTCXX=${HOSTCXX:-g++}
 PINC="-I$PORT -I$E -I../etpu1 -I$MPC -DE83_XTAL_HZ=$XTAL"
 if command -v "$HOSTCXX" > /dev/null; then
     "$HOSTCXX" -std=c++17 -Wall -Wextra -Werror $PINC "$PORT/test_etpu_port_math.cpp" -o "$OUT/t_port_host" \
         && "$OUT/t_port_host" || bad "teste de host da camada pura do adaptador (x86)"
+    # Cola contra falsos da API eTPU, do INTC e do TB (hostfake/ vem antes no include e esconde os reais).
+    "$HOSTCXX" -std=c++17 -Wall -Wextra -Werror -I$PORT/hostfake $PINC -I$OE/src "$PORT/test_etpu_port_glue.cpp" \
+        "$PORT/etpu_port.cpp" -o "$OUT/t_glue_host" && "$OUT/t_glue_host" || bad "teste de host da cola do adaptador"
 else
     bad "$HOSTCXX ausente: camada pura do adaptador sem teste"
 fi

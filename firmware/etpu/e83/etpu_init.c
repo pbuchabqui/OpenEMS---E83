@@ -195,8 +195,10 @@ struct fuel_config_t fuel_config =
   DEG2TCR2(300),      /* angle_stop: limite mais tardio do fim da injecao */
   DEG2TCR2(30),       /* angle_offset_recalc */
   0,                  /* injection_time: 0 ate o controle calcular */
-  0,                  /* compensation_time: 0 porque o OpenEMS ja soma o tempo morto do injetor
-                         (corr_vbatt) ao pulso que manda (engine_calc.cpp); somar aqui duplicaria */
+  0,                  /* compensation_time: 0 porque o pulso do OpenEMS ja traz o tempo morto: o
+                         commit recebe (fluxo + tempo_morto x n) / n por abertura (fuel_calc.cpp,
+                         inj_cycle_pw_us e inj_pulse_pw_us), e o backend do STM32 nao soma nada antes de
+                         armar. Somar aqui duplicaria */
   USEC2TCR1(200),     /* injection_time_minimum */
   USEC2TCR1(200),     /* off_time_minimum */
   FS_ETPU_FUEL_GENERATION_DISABLED  /* liberar com fs_etpu_fuel_config() so apos sincronismo */

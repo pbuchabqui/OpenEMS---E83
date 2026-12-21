@@ -65,6 +65,13 @@ int main() {
     EXPECT_EQ(spark_end_tcr2(100, 0, 0), 167);                   // 10 graus antes do PMS
     EXPECT_EQ(spark_end_tcr2(100, 300, 0), -333);                // retardo maximo de 30 graus: depois do PMS
     EXPECT_EQ(spark_end_tcr2(-200, 300, 0), -833);               // pior caso: -50 graus
+    EXPECT_EQ(spark_end_tcr2(100, 0, 3600), 167 - 6000);         // deslocamento de 360: reduzido a (-360, 360]
+    EXPECT_EQ(wrap_signed_rev(6000), 6000);
+    EXPECT_EQ(wrap_signed_rev(6001), -5999);
+    EXPECT_EQ(wrap_signed_rev(-6000), 6000);
+    EXPECT_EQ(fuel_end_tcr2(380u, 0), 6333);                     // 380 graus, como o etpu_init.c
+    EXPECT_EQ(fuel_end_tcr2(719u, 3600), 5983);                  // 1079 graus -> 359
+    EXPECT_EQ(fuel_end_tcr2(0u, -5), 11992);                     // -0,5 grau -> 719,5
     EXPECT_EQ(phase_a_from_tcr2(0, 0), true);
     EXPECT_EQ(phase_a_from_tcr2(5999, 0), true);
     EXPECT_EQ(phase_a_from_tcr2(6000, 0), false);
