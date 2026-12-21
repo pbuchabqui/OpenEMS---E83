@@ -18,8 +18,15 @@
  *     ou dar kick (nvm_burn_service_hook) enquanto espera. Nao contar com a janela longa do boot. O flush
  *     adaptativo do OpenEMS so roda com o motor parado.
  *   - Torn write: uma queda de energia no meio de uma gravacao deixa doublewords com ECC invalido. Ler um deles
- *     gera IVOR1 (MSR[EE]=0, ME=1) ou IVOR2 (EE=1), que hoje vao para o e83_trap (reset): sem leitura protegida
- *     o boot seguinte entraria em laco de reset. O driver tem de ler a NVM com tratamento dessa excecao.
+ *     gera IVOR1 com MSR[EE]=0 (o crt0 liga ME antes do main) ou IVOR2 com EE=1 (adendo do RM Rev. 2); os dois
+ *     hoje vao para o e83_trap (reset), e sem leitura protegida o boot seguinte entraria em laco de reset.
+ *     O IVOR1 do e200z6 e impreciso (CSRR0 "best effort", DEAR inalterado: CORE Tabela 5-9), entao nao da para
+ *     retomar. O IVOR2 e preciso (SRR0 = a instrucao de load, ESR[XTE]: CORE Tabela 5-10). A leitura protegida
+ *     roda com EE=1, e o tratador do IVOR2 so pula a instrucao se SRR0 estiver dentro da rotina de leitura da NVM
+ *     (o resto vai para o e83_trap).
+ *   - Ler um doubleword apagado da 0xFF sem erro de ECC: o fim do log depende disso. O RM nao diz isso com
+ *     todas as letras [nao verificado no RM]; e o que a emulacao de EEPROM da NXP para MPC55xx pressupoe.
+ *     Confirmar na bancada.
  *   - BAM: ele procura o RCHW no inicio de cada um dos seis blocos do espaco baixo (RM Tabela 4-10), comecando
  *     por L0. O cabecalho do bloco da NVM nunca tem 0x5A no byte 1 (E83_NVM_BLOCK_MAGIC), para nao parecer RCHW.
  */

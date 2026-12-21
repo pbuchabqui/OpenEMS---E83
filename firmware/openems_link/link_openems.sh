@@ -90,6 +90,22 @@ if command -v qemu-ppc > /dev/null; then
 else
     echo "link-openems: qemu-ppc ausente: camada pura testada so no x86"
 fi
+# Log de registros da NVM (firmware/openems_port/nvm_log.*): teste contra uma Flash falsa com queda de energia
+# injetada em cada operacao (x86) e numa amostra de 1 em 17 (qemu-ppc, big-endian); compilado com as flags do alvo.
+if command -v "$HOSTCXX" > /dev/null; then
+    "$HOSTCXX" -std=c++17 -O2 -Wall -Wextra -Werror -I$PORT -I$OE/src "$PORT/test_nvm_log.cpp" "$PORT/nvm_log.cpp" \
+        -o "$OUT/t_nvm_host" && "$OUT/t_nvm_host" | tail -1 && [ "${PIPESTATUS[0]}" = 0 ] \
+        || bad "teste de host do log da NVM (x86)"
+else
+    bad "$HOSTCXX ausente: log da NVM sem teste"
+fi
+if command -v qemu-ppc > /dev/null; then
+    "$CXX" -static -std=c++17 -O2 -Wall -Wextra -Werror -I$PORT -I$OE/src "$PORT/test_nvm_log.cpp" "$PORT/nvm_log.cpp" \
+        -o "$OUT/t_nvm_ppc" && qemu-ppc "$OUT/t_nvm_ppc" 17 | tail -1 && [ "${PIPESTATUS[0]}" = 0 ] \
+        || bad "teste do log da NVM no qemu-ppc"
+fi
+"$CXX" $CXXFL -Werror -I$PORT -c "$PORT/nvm_log.cpp" -o "$OUT/obj/nvm_log.o" 2> "$OUT/obj/nvm_log.err" \
+    || bad "nvm_log.cpp nao compila para o alvo: $(grep -m3 error "$OUT/obj/nvm_log.err" | tr '\n' ' ')"
 "$CXX" $CXXFL -Werror $PINC -c "$PORT/etpu_port.cpp" -o "$OUT/obj/etpu_port.o" 2> "$OUT/obj/etpu_port.err" \
     || bad "etpu_port.cpp nao compila: $(grep -m3 error "$OUT/obj/etpu_port.err" | tr '\n' ' ')"
 # main portado do main_stm32.cpp (firmware/openems_main/). Nada do hal/stm32h562 pode entrar: alguns headers de la
