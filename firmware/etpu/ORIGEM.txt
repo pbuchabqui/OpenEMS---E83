@@ -1,0 +1,30 @@
+Origem dos arquivos em firmware/etpu/
+=====================================
+Copiados de public/assets/aistudio/ em 2026-12-21, sem o sufixo de hash
+do AI Studio. Conteudo NXP: DO NOT EDIT / All Rights Reserved.
+
+Mapeamento (origem → destino):
+
+  etpu_cam_ae66eeaa.c      → lib/etpu_cam.c
+  etpu_cam_bd06609a.h      → lib/etpu_cam.h
+  etpu_crank_3be1b3b2.c    → lib/etpu_crank.c
+  etpu_crank_ea0662ff.h    → lib/etpu_crank.h
+  etpu_fuel_9a90a097.c     → lib/etpu_fuel.c
+  etpu_fuel_d14783f2.h     → lib/etpu_fuel.h
+  etpu_spark_1b855a36.c    → lib/etpu_spark.c
+  etpu_spark_dc24c195.h    → lib/etpu_spark.h
+  etpu_knock_f3414658.c    → lib/etpu_knock.c
+  etpu_knock_a4af9313.h    → lib/etpu_knock.h
+  etpu_tg_5dde0fc1.c       → lib/etpu_tg.c
+  etpu_tg_75d1b93b.h       → lib/etpu_tg.h
+  etpu_util_4719d7c7.c     → lib/etpu_util.c
+  etpu_util_ced1a3bc.h     → lib/etpu_util.h
+  etpu_struct_bb264258.h   → lib/etpu_struct.h
+  knock_filter_7aecd327.c  → lib/knock_filter.c   (codigo proprio OpenEMS)
+  etpu_init_60383a30.c     → e83/etpu_init.c      (init especifico E83)
+
+Headers gerados (*_auto.h, etpu_set.h, typedefs.h) permanecem em
+firmware/etpu1/ (ver firmware/etpu1/ORIGEM.txt).
+
+Os arquivos originais em public/assets/aistudio/ sao mantidos como
+referencia ate a migracao do check.sh e limpeza final.
