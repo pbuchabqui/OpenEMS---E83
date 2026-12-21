@@ -21,8 +21,8 @@
  * o laco travado e o kick ali anularia o watchdog (o link_openems.sh confere).
  *
  * Bancada: uma parada no JTAG nao congela o TB (a menos que DBCR0[FT] esteja ligado), entao a placa reinicia
- * parada no depurador. Apagar um setor da Flash pode passar de 0,84 s: a NVM tem de dar kick durante o apagamento
- * ou apagar ainda na janela longa do boot.
+ * parada no depurador. Apagar um bloco da Flash leva ate 5 s (64 KB) ou 7,5 s (128 KB), mais que as duas janelas:
+ * a NVM tem de apagar sem bloquear o laco, ou dar kick enquanto espera (nvm_layout.h).
  */
 #pragma once
 #include <stdint.h>

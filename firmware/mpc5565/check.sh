@@ -56,6 +56,19 @@ w1=$("$OBJDUMP" -s -j .rchw "$OUT/e83.elf" | awk '/^ 0000/ { print $3; exit }')
 [ "$w0" = "005a0000" ] || bad "RCHW em 0x0 = $w0, esperado 005a0000"
 [ "$w1" = "$(sym _start)" ] || bad "vetor de reset em 0x4 = $w1, _start = $(sym _start)"
 
+# 1b. NVM em L4/L5 (nvm_layout.h): simbolos do linker iguais ao header, e nada carregado da Flash entre o fim do
+# RCHW e o M0 (particoes 1-2 sem codigo: gravar a NVM com a busca na mesma particao travaria a CPU).
+hdr() { awk -v k="$1" '$1 == "#define" && $2 == k { sub(/u$/, "", $3); print $3 }' nvm_layout.h; }
+[ "$((16#$(sym e83_nvm_block_a)))" -eq "$(($(hdr E83_NVM_BLOCK_A)))" ] || bad "e83_nvm_block_a do linker difere do nvm_layout.h"
+[ "$((16#$(sym e83_nvm_block_b)))" -eq "$(($(hdr E83_NVM_BLOCK_B)))" ] || bad "e83_nvm_block_b do linker difere do nvm_layout.h"
+low=""
+while read -r nm sz lma; do
+    [ "$nm" = ".rchw" ] && continue
+    [ $((16#$sz)) -gt 0 ] && [ $((16#$lma)) -lt $((16#40000)) ] && low="$low $nm"
+done < <("$OBJDUMP" -h "$OUT/e83.elf" | awk '$2 ~ /^\./ { print $2, $3, $5 }')
+[ -n "$("$OBJDUMP" -h "$OUT/e83.elf" | awk '$2 == ".text"')" ] || bad "objdump -h sem .text (parser quebrou?)"
+[ -z "$low" ] || bad "secoes carregadas abaixo do M0:$low"
+
 # 2. Vetores e tabela do INTC
 vbase=$((16#$(sym e83_vectors))); vend=$((16#$(sym e83_vectors_end)))
 [ $((vbase >> 16)) -eq $(((vend - 1) >> 16)) ] || bad "vetores atravessam 64 KB"
@@ -165,6 +178,7 @@ cat > "$E/main_etpu.c" <<'EOF2'
 #include "timebase.h"
 #include "watchdog.h"
 #include "sysinfo.h"
+#include "nvm_layout.h"
 int32_t e83_etpu_init(void);
 void e83_etpu_start(void);
 void e83_trap(void) __attribute__((noreturn));

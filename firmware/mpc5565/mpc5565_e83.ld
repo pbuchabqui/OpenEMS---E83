@@ -3,13 +3,25 @@
    O shadow row (0x00FF_FC00..) fica fora: ele guarda a palavra de censura e a senha do boot serial. */
 ENTRY(_start)
 
+/* Mapa da Flash (RM Tabela 13-3) e por que o codigo comeca no M0 (ver nvm_layout.h):
+     L0  0x0000_0000 16 KB  part. 1  so o RCHW + vetor de reset (o BAM le o RCHW no inicio de L0)
+     L1-L3 0x0000_4000..0x0001_FFFF  part. 1  livres
+     L4  0x0002_0000 64 KB  part. 2  NVM, bloco A  } 100 mil ciclos (DS Tabela 15); a particao 2 nao tem codigo,
+     L5  0x0003_0000 64 KB  part. 2  NVM, bloco B  } entao gravar/apagar nela nao trava a busca (RWW, RM 13.4.2.2)
+     M0.. 0x0004_0000..0x001F_FFFF   part. 3-9  codigo, vetores, constantes */
 MEMORY
 {
+    BOOT  (rx)  : ORIGIN = 0x00000000, LENGTH = 16K
     /* Os ultimos 64 B da Flash ficam fora do codigo. No e200z7 isso cobre a pre-busca alem do fim; no e200z6 o
        alcance da pre-busca nao foi conferido, e a reserva e o lado seguro. */
-    FLASH (rx)  : ORIGIN = 0x00000000, LENGTH = 2M - 64
+    FLASH (rx)  : ORIGIN = 0x00040000, LENGTH = 2M - 0x40000 - 64
     RAM   (rwx) : ORIGIN = 0x40000000, LENGTH = 80K
 }
+
+/* Blocos da NVM (nvm_layout.h confere os mesmos valores). */
+e83_nvm_block_a = 0x00020000;
+e83_nvm_block_b = 0x00030000;
+e83_nvm_block_size = 64K;
 
 _stack_size = 8K;
 _stack_top = ORIGIN(RAM) + LENGTH(RAM);     /* 0x4001_4000 */
@@ -17,8 +29,9 @@ _stack_top = ORIGIN(RAM) + LENGTH(RAM);     /* 0x4001_4000 */
 SECTIONS
 {
     /* RCHW no inicio do bloco 0 (RM Tabela 4-9); o vetor de reset e a palavra seguinte (Tabela 4-4). */
-    .rchw 0x00000000 : { KEEP(*(.rchw)) } > FLASH
+    .rchw 0x00000000 : { KEEP(*(.rchw)) } > BOOT
 
+    . = ORIGIN(FLASH);
     .vectors ALIGN(4096) : { KEEP(*(.vectors)) } > FLASH
 
     .text ALIGN(16) :
@@ -86,6 +99,10 @@ SECTIONS
     ASSERT(e83_isr_table >= ORIGIN(RAM) && e83_isr_table_end <= ORIGIN(RAM) + LENGTH(RAM),
            "tabela do INTC fora da SRAM (o intc.c escreve nela)")
     ASSERT(_ebss <= _stack_top - _stack_size, "RAM: .data+.bss invadem a pilha")
+    /* Nada de codigo nem constante nas particoes 1-2 alem do RCHW: gravar a NVM (particao 2) com a busca na
+       mesma particao travaria a CPU. */
+    ASSERT(ADDR(.vectors) >= 0x00040000 && ADDR(.text) >= 0x00040000, "codigo abaixo do M0 (particoes da NVM)")
+    ASSERT(SIZEOF(.rchw) <= 16, ".rchw maior que o RCHW + vetor de reset")
     /* .PPC.EMB.apuinfo: nota do GCC/as sobre APUs usadas (isel etc.); metadado, nao vai para a Flash. */
     /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) *(.gnu*) *(.PPC.EMB.apuinfo) }
 }

@@ -601,3 +601,16 @@ Nesta etapa, a lógica de controle do seu projeto STM32 é conectada aos perifé
     - um stub que caia em `e83_trap` já reinicia por software; um laço travado passa a reiniciar pelo watchdog;
     - o apagamento de um setor da Flash pode passar de 0,84 s: a NVM tem de dar kick durante o apagamento ou apagar na janela longa do boot.
   - **Pendente:** o watchdog externo do SBC da placa (pulso por GPIO ou SPI, Fase 1.3) continua dependendo da matriz de pinos.
+- **NVM: onde fica na Flash** (item 14, parte 2, etapa a: decisão e linker; driver ainda não escrito):
+  - **Decisão:** log de registros em dois blocos de 64 KB do espaço baixo, L4 (A, `0x0002_0000`) e L5 (B, `0x0003_0000`), com troca A/B. O código e os vetores foram para o M0 (`0x0004_0000`); em L0 fica só o RCHW com o vetor de reset; L1–L3 (112 KB) ficam livres. Detalhes e fontes em `firmware/mpc5565/nvm_layout.h`.
+  - **Por quê:**
+    - ciclos: blocos de 16/48/64 KB aguentam 100 mil ciclos, os de 128 KB só 1000 garantidos (DS Tabela 15);
+    - RWW: L4 e L5 formam a partição 2. Sem código nas partições 1–2, gravar e apagar não trava a busca (RM 13.4.2.2);
+    - tamanho: as páginas de calibração somam ~3,3 KB e o setor adaptativo ~0,7 KB. O layout de 13 setores de 8 KB do STM32 não se aplica: cada gravação vira um registro anexado.
+  - **Restrições para o driver:**
+    - apagar 64 KB leva 415 ms típico e até 5 s (DS Tabela 14), mais que a janela de 0,84 s do watchdog em marcha: apagamento não bloqueante, ou kick pelo `nvm_burn_service_hook` (que já dá kick);
+    - o flush adaptativo do OpenEMS só roda com o motor parado (`main_e83.cpp`);
+    - erro de ECC não corrigível numa leitura vira IVOR1/IVOR2 (adendo do RM), hoje reset pelo `e83_trap`. Uma queda de energia no meio de uma gravação levaria a um laço de reset no boot: a leitura da NVM precisa tratar essa exceção;
+    - o cabeçalho de bloco não pode ter `0x5A` no byte 1, para o BAM não o tomar por RCHW (ele procura nos seis blocos do espaço baixo).
+  - **Conferências:** o linker reprova código abaixo do M0; o `check.sh` compara os símbolos `e83_nvm_block_a/b` com o header e reprova seção carregada entre o RCHW e o M0 (mutação com o código em `0x4000` reprova).
+  - **Próximas etapas:** (b) camada pura do log, testada no host contra uma Flash falsa que imponha 1→0, nenhum doubleword reprogramado, apagamento por bloco e torn write, com queda de energia injetada em cada passo; (c) driver de registradores (destrava LMLR/SLMLR, sequências de programa e apagamento, leitura protegida); (d) as 17 funções de NVM no lugar dos stubs.
