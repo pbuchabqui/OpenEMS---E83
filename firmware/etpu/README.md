@@ -3,13 +3,13 @@
 ```
 etpu/
   ORIGEM.txt     mapeamento dos fontes NXP
-  lib/           API C da biblioteca eTPU (Freescale/NXP)
-  e83/           inicializacao especifica da placa E83
+  lib/           API C da biblioteca eTPU (Freescale/NXP) — canônico
+  e83/           inicialização específica da placa E83 — canônico
 ```
 
-Os headers gerados (`*_auto.h`, `etpu_set.h`) ficam em `../etpu1/`.
+Headers gerados (`*_auto.h`, `etpu_set.h`) ficam em `../etpu1/`.
 
-**Nao editar** os arquivos em `lib/` (copyright Freescale/NXP).
-Codigo proprio da E83 entra em `e83/`.
+**Não editar** os arquivos NXP em `lib/` (copyright Freescale/NXP).
+Código próprio da E83: `e83/` e `lib/knock_filter.c`.
 
-Ver tambem: `docs/STRUCTURE.md`, `docs/planejamento.md`.
+O `firmware/mpc5565/check.sh` usa **somente** estes caminhos.

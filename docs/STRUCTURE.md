@@ -1,54 +1,35 @@
-# Estrutura do repositório (alvo)
+# Estrutura do repositório
 
 ```
 OpenEMS---E83/
 ├── README.md
-├── LICENSE                          # a definir
 ├── docs/
 │   ├── README.md
-│   ├── STRUCTURE.md                 # este arquivo
-│   ├── planejamento.md
-│   └── pinout/                      # (futuro)
+│   ├── STRUCTURE.md
+│   └── planejamento.md
 ├── firmware/
-│   ├── mpc5565/                     # boot, clock, flash, linker, check.sh
-│   ├── etpu1/                       # headers gerados AN4907 (DO NOT EDIT)
+│   ├── mpc5565/          # boot, clock, flash, linker, check.sh
+│   ├── etpu1/            # headers gerados AN4907 (DO NOT EDIT)
 │   └── etpu/
 │       ├── ORIGEM.txt
 │       ├── README.md
-│       ├── lib/                     # API C NXP (após ./tools/sync_etpu_lib.sh)
-│       └── e83/                     # etpu_init.c específico E83
+│       ├── lib/          # API C NXP (canônico; versionado no git)
+│       └── e83/          # etpu_init.c da placa (canônico)
 ├── tools/
-│   └── sync_etpu_lib.sh             # copia aistudio → firmware/etpu
-└── public/assets/aistudio/          # legado AI Studio (fontes com hash)
+└── public/assets/aistudio/  # legado AI Studio (não usado pelo check.sh)
 ```
 
-## Estado atual da migração
+## Fontes eTPU canônicos
 
-| Item | Status |
-|------|--------|
-| `docs/` | ✅ |
-| `firmware/mpc5565/` | ✅ estável |
-| `firmware/etpu1/` | ✅ headers + imagem |
-| `firmware/etpu/` layout + ORIGEM | ✅ |
-| `firmware/etpu/lib/` fontes NXP | ⏳ rodar `./tools/sync_etpu_lib.sh` |
-| `knock_filter.c` | ✅ em `firmware/etpu/lib/` |
-| Scaffold React | permanece no root |
+| Caminho | Conteúdo |
+|---------|----------|
+| `firmware/etpu/lib/` | Biblioteca AN4907 (API `.c`/`.h`) + `knock_filter.c` |
+| `firmware/etpu/e83/` | `etpu_init.c` específico da E83 |
+| `firmware/etpu1/` | `*_auto.h`, `etpu_set.h`, imagem (DO NOT EDIT) |
 
-## Como popular `firmware/etpu/lib/`
-
-Na raiz do repositório:
-
-```bash
-chmod +x tools/sync_etpu_lib.sh
-./tools/sync_etpu_lib.sh
-```
-
-Isso remove o sufixo de hash dos arquivos exportados pelo AI Studio e coloca
-nomes canônicos (`etpu_cam.c`, `etpu_util.h`, etc.).
+O `check.sh` **só** lê `firmware/etpu/lib` e `firmware/etpu/e83`. Não há fallback para `public/assets/aistudio/`.
 
 ## Convenções
 
-- **NXP / Freescale** (`DO NOT EDIT`): `firmware/etpu1/` e `firmware/etpu/lib/`
-- **Código próprio E83**: `firmware/mpc5565/`, `firmware/etpu/e83/`, `knock_filter.c`
-- O `check.sh` ainda aceita fontes em `public/assets/aistudio/` (fallback) e
-  prefere `firmware/etpu/lib` + `firmware/etpu/e83` quando existirem.
+- **NXP / Freescale** (`DO NOT EDIT`): `firmware/etpu1/`, `firmware/etpu/lib/` (exceto `knock_filter.c`)
+- **Código próprio**: `firmware/mpc5565/`, `firmware/etpu/e83/`, `knock_filter.c`
