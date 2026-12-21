@@ -38,6 +38,7 @@
 
 #include "drv/ckp.h"
 #include "engine/calibration.h"
+#include "engine/constants.h"
 #include "engine/ecu_sched.h"
 #include "engine/ecu_sched_internal.h"
 #include "engine/engine_config.h"
@@ -45,6 +46,9 @@
 
 #include "etpu_port.h"
 #include "etpu_port_math.h"
+
+static_assert(e83::port::kDwellMaxCeilUs == ems::engine::kMaxDwellTimeMs * 1400u,
+              "teto do dwell no eTPU = 1,4 x o teto do OpenEMS (etpu_port_math.h, dwell_max_tcr1)");
 
 extern "C" {
 #include "etpu_e83.h"
@@ -428,6 +432,7 @@ void apply_outputs(bool force_off) noexcept {
         ss.multi_pulse_count = mp.count;
         struct spark_config_t sc = spark_config;
         sc.p_single_spark_config = &ss;
+        sc.dwell_time_max = port::dwell_max_tcr1(ss.dwell_time);   // segue o pedido (sa.time reaplica)
         if (mp.count != 0u) {
             sc.multi_on_time = mp.on_tcr1;
             sc.multi_off_time = mp.off_tcr1;

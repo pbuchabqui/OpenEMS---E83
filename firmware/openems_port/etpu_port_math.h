@@ -119,6 +119,24 @@ constexpr uint16_t cam_edge_x10(int32_t edge_tcr2, int32_t tooth0_tcr2) noexcept
     return static_cast<uint16_t>(tcr2_to_x10(wrap(edge_tcr2 - tooth0_tcr2, kRevTicks)) % 3600);
 }
 
+// ---- teto do dwell ------------------------------------------------------------------------------------------
+// O SPARK trata dwell_time_max como tempo-limite: passado esse tempo desde o inicio do dwell, a faisca principal
+// sai antes do end_angle (AN4907, SPARK: FS_ETPU_SPARK_ERROR_MAX_DWELL_APPLIED, "the pulse ended sooner than at
+// the end_angle"). Um teto fixo abaixo do dwell pedido adianta a faisca em todo ciclo: com 5 ms e os 6,3 ms do
+// OpenEMS a 9 V e 500 rpm, ~1,3 ms (~4 graus). O teto acompanha o pedido, como o watchdog de dwell do OpenEMS
+// (ecu_sched.cpp, TD x 1,4), com folga minima de 2 ms para desaceleracao dentro do dwell (o dwell e agendado
+// por angulo com a velocidade do dente), e limite absoluto de 1,4 x kMaxDwellTimeMs (8 ms) do OpenEMS: bobina
+// presa (motor parando no meio do dwell) nunca carrega mais que 11,2 ms.
+inline constexpr uint32_t kDwellMaxCeilUs = 11200u;   // 1,4 x 8 ms
+inline constexpr uint32_t kDwellMaxSlackUs = 2000u;
+constexpr uint32_t dwell_max_tcr1(uint32_t dwell_tcr1) noexcept {
+    const uint64_t prop = static_cast<uint64_t>(dwell_tcr1) * 7u / 5u;
+    const uint64_t slack = static_cast<uint64_t>(dwell_tcr1) + us_to_tcr1(kDwellMaxSlackUs);
+    const uint64_t want = prop > slack ? prop : slack;
+    const uint64_t ceil = us_to_tcr1(kDwellMaxCeilUs);
+    return static_cast<uint32_t>(want > ceil ? ceil : want);
+}
+
 // ---- multi-spark ---------------------------------------------------------------------------------------------
 // Cada faisca extra do SPARK e OFF (pausa) e depois ON (carga da bobina) a partir da faisca anterior
 // (etpuc_spark.c, SPARK_ScheduleMultiPulse_NoReturn: ertb = erta + off; erta = ertb + on), a mesma ordem do

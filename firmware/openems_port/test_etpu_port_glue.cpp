@@ -58,6 +58,7 @@ struct fuel_config_t fuel_last[4];
 struct single_spark_config_t spark_ss_last[4];
 uint8_t spark_gen_last[4];
 uint32_t spark_multi_on_last[4];
+uint32_t spark_max_last[4];
 uint32_t spark_multi_off_last[4];
 bool spark_busy = false;
 void clear_calls() {
@@ -132,6 +133,7 @@ uint32_t fs_etpu_spark_config(struct spark_instance_t* p, struct spark_config_t*
     fake::spark_ss_last[spark_idx(p)] = *c->p_single_spark_config;
     fake::spark_gen_last[spark_idx(p)] = c->generation_disable;
     fake::spark_multi_on_last[spark_idx(p)] = c->multi_on_time;
+    fake::spark_max_last[spark_idx(p)] = c->dwell_time_max;
     fake::spark_multi_off_last[spark_idx(p)] = c->multi_off_time;
     return FS_ETPU_ERROR_NONE;
 }
@@ -403,10 +405,18 @@ int main() {
     EXPECT_EQ(fake::sum(fake::fuel_cfg_calls), 4);
     EXPECT_EQ(fake::spark_ss_last[2].end_angle, 167);
     EXPECT_EQ(fake::spark_ss_last[2].dwell_time, 40000u);
+    EXPECT_EQ(fake::spark_max_last[2], 120000u);              // 1 ms + folga de 2 ms
     EXPECT_EQ(fake::spark_gen_last[2], FS_ETPU_SPARK_GENERATION_ALLOWED);
     EXPECT_EQ(fake::fuel_last[0].angle_normal_end, 6333);
     EXPECT_EQ(fake::fuel_last[0].injection_time, 80000u);
     EXPECT_EQ(fake::fuel_last[0].generation_disable, FS_ETPU_FUEL_GENERATION_ALLOWED);
+
+    // Teto do dwell segue o pedido: 6,3 ms (partida a 9 V) -> 8,82 ms; de volta a 1 ms, o teto volta a 3 ms.
+    commit(100, 393750u, 125000u);
+    EXPECT_EQ(fake::spark_ss_last[2].dwell_time, 252000u);
+    EXPECT_EQ(fake::spark_max_last[2], 352800u);
+    commit(100, 62500u, 125000u);
+    EXPECT_EQ(fake::spark_max_last[2], 120000u);
 
     // Prime em FULL_SYNC: recusado (o FUEL ja injeta; trocar o pad cortaria um pulso).
     fake::ev.clear();

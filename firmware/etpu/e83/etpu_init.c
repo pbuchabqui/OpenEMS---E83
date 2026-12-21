@@ -229,7 +229,8 @@ struct spark_config_t spark_config =
 {
   DEG2TCR2(60),       /* angle_offset_recalc */
   USEC2TCR1(1000),    /* dwell_time_min */
-  USEC2TCR1(5000),    /* dwell_time_max: protecao termica da bobina */
+  USEC2TCR1(5000),    /* dwell_time_max: so ate o 1o commit (geracao desligada); depois o adaptador
+                         OpenEMS (openems_port/etpu_port.cpp) o recalcula a partir do dwell pedido */
   USEC2TCR1(100),     /* multi_on_time (sem efeito com multi_pulse_count = 0) */
   USEC2TCR1(100),     /* multi_off_time */
   1,                  /* spark_count: 1 centelha por ciclo de 720 graus */
