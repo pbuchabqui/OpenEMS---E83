@@ -269,6 +269,7 @@ Não vale para a E83, mas vale para o OpenEMS no STM32: a falha não tem limite 
 | M17 | ~~LTFT e X-τ aprendiam com a CLT em falha~~. **Feito por patch (0005):** LTFT, LEARN e X-τ bloqueados; o STFT segue e é zerado quando o sensor volta. Limite: os DTCs de mistura pobre/rica ainda podem aparecer como consequência do sensor | §5, §10B | Feita |
 | M18 | ~~LTFT, LEARN e X-τ aprendiam com MAP ou IAT em falha~~. **Feito por patch (0006):** mesmo bloqueio da M17; o STFT segue e é zerado quando o último sensor em falha volta. Limites: o MAP é amostrado várias vezes por volta e a falha de faixa cura com 3 amostras boas (a marcada por ADC indisponível, já na primeira), então mau contato pode zerar o STFT com frequência. A média da IAT passou a descartar amostra fora de faixa (patch 0007); mau contato que não junta 3 ruins seguidas continua sem DTC, e leitura errada dentro da faixa ainda entra | §5, §10B | Feita |
 | M19 | **Nova.** Com MAP em falha, o aprendizado de detonação continua e escolhe a célula pela pressão estimada (`knock_set_operating_point`). Hoje dormente: exige `oem_knock_learn_rate` diferente de 0 e o hardware de detonação | §10B | Baixa |
+| M20 | **Nova.** O passo do motor conta o prime como entregue logo depois de pedir o pulso, e o adaptador da E83 pode recusá-lo (pads desligados, eTPU não pronto, máscara 0). Com a M1 ligada, o prime seguinte sairia reduzido sem ter havido combustível. Hoje dormente. **Resolver antes de ligar a M1 na E83** | §1 | Baixa |
 
 **Onde o OpenEMS é igual ou melhor:**
 - tempo morto, ΔP e pulso pequeno;
