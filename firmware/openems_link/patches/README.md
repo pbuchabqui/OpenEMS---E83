@@ -4,4 +4,7 @@ Mudanças no motor OpenEMS usadas só pela E83. O `link_openems.sh` aplica os `*
 nome, sobre o `git archive` do commit fixo (`../OPENEMS_COMMIT`), falha se algum não aplicar e, havendo patch, roda a
 suíte de host do próprio OpenEMS. O repositório original do OpenEMS não é alterado.
 
+- `0001-partida-repetida-prime.patch`: prime reduzido e decaimento de partida continuado depois de uma tentativa que não
+  pegou (M1 da comparação com a MS42). Desligado por padrão (page0[446] e [447]).
+
 Formato: `diff -u` com caminhos `a/` e `b/` (`patch -p1 -F0`).

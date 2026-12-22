@@ -32,7 +32,7 @@ firmware/
   etpu/lib/           → API C da biblioteca eTPU da AN4907 (NXP) + knock_filter.c
   etpu/e83/           → etpu_init.c da placa E83
   mpc5565/            → crt0.S, linker, clock, flash_biu, intc, timebase, check.sh
-  openems_link/       → teste de link do OpenEMS (commit fixo) com stubs; precisa de OPENEMS_DIR
+  openems_link/       → teste de link do OpenEMS (commit fixo + patches/) com stubs; precisa de OPENEMS_DIR
   openems_port/       → adaptador eTPU do agendador/CKP do OpenEMS (não executado)
   openems_main/       → main do OpenEMS portado para a E83 (linkado; não executável)
 public/assets/aistudio/  → plano completo e PDF de análise (export AI Studio)

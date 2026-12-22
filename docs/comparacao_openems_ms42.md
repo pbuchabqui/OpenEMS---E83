@@ -1,6 +1,6 @@
 # OpenEMS × MS42 (Funktionsrahmen): comparação de funcionamento e lacunas para a E83
 
-> **Status:** versão enxuta para repo público (sem fórmulas nem calibração do FR). Levantamento feito em 2026-12-21 a partir da leitura do texto, com uma segunda passada no mesmo dia: sincronismo, variáveis de sistema, apontadores e reconferência, no código e no FR, de M1–M10, M12 e A3 (M11 e M13 não foram reabertas). Nada foi medido em motor. Das lacunas, A1, A4 e A7 estão implementadas (testadas no host, não no chip).
+> **Status:** versão enxuta para repo público (sem fórmulas nem calibração do FR). Levantamento feito em 2026-12-21 a partir da leitura do texto, com uma segunda passada no mesmo dia: sincronismo, variáveis de sistema, apontadores e reconferência, no código e no FR, de M1–M10, M12 e A3 (M11 e M13 não foram reabertas). Nada foi medido em motor. Das lacunas, A1, A4, A7 e M1 estão implementadas (testadas no host, não no chip; a M1 vem desligada).
 
 ## O que foi comparado
 
@@ -76,7 +76,7 @@ Quase toda correção dos CHAP_6/7 é condicionada a um desses estados. O OpenEM
 |---|---|---|---|
 | `LV_ST`: entra por rpm; sai para IS/PL acima de `IP_N_MAX_TOL_ST__TCO` (limiar por CLT); conta segmentos `CYCNR_ES_ST` | `detect_cranking` `engine/quick_crank.cpp:129`: limiares de entrada e saída fixos, com histerese | Limiar de saída fixo, não por CLT. Os eventos são contados em voltas (`g_crank_revs_x1000`), equivalente ao contador de segmentos | Baixa · [motor OpenEMS] |
 | Reset com motor girando (CHAP_5 1.1.2.2): acima de `IP_N_MAX_TOL_ST__TCO`, pula a partida e vai direto ao estado corrente | Sem tratamento explícito, mas o código chega ao mesmo resultado: depois do reset, acima do rpm de entrada no crank, `detect_cranking` não entra em partida (`engine/quick_crank.cpp:129`) e `prime_on_tooth` não pede prime acima do rpm de saída (`:194`) | **Equivalente, pela leitura do código** (antes: "na prática"). Na E83 não há saída até o FULL_SYNC (§10A) | Baixa · [adaptador E83]: só confirmar na bancada um reset em giro |
-| `LV_ST_ES`, partida abortada: congela `CYCNR_ES_ST`; se a nova partida vier antes de `C_T_MIN_ECU_REST`, continua o decaimento de onde parou e aplica `IP_TIPR_FAC_ST_ES__TCO` no prime | Ausente. Partida abortada não conta como motor que girou, e o prime rearma depois de 200 ms parado (`kPrimeIdleResetMs`, `engine/quick_crank.cpp:73`). Há corte por pedal no fundo para desafogar (`crank_flood_clear_active`, `engine/engine_calc.cpp:316`) | **Lacuna confirmada, com um ajuste.** O que se repete é o **prime inteiro** a cada tentativa. O decaimento por voltas vem desligado (`engine/quick_crank.cpp:336`), então zerar as voltas não muda a dose com os padrões. O corte por pedal é recurso manual, que a primeira passada não citou | **Alta** · [motor OpenEMS]. O prime em si é do adaptador: um fator por partida repetida caberia em `ecu_sched_fire_prime_pulse` (`firmware/openems_port/etpu_port.cpp:703`), mas o certo é no `quick_crank` |
+| `LV_ST_ES`, partida abortada: congela `CYCNR_ES_ST`; se a nova partida vier antes de `C_T_MIN_ECU_REST`, continua o decaimento de onde parou e aplica `IP_TIPR_FAC_ST_ES__TCO` no prime | **Na E83, por patch (M1):** depois de uma tentativa que recebeu combustível e não pegou, o combustível do prime é multiplicado por um percentual durante uma janela, e as voltas do decaimento continuam (`firmware/openems_link/patches/0001-partida-repetida-prime.patch`). Desligado por padrão. Sem o patch, o prime inteiro se repete a cada tentativa | **Feito (M1)**, testado no host. Diferenças que ficam: percentual único, sem eixo de temperatura, e estado só em RAM (reset na partida volta ao prime inteiro) | Falta calibrar, e o prime depende da bancada (A2) · [motor OpenEMS] |
 | `LV_REST`, nova partida a quente: `TCO_REST` gravado na NVM; é restart se a CLT caiu menos que `C_TCO_DIF_MAX_REST`. Fatores `TI_ST_REST` e `IP_TI_AST_REST__TCO` | `g_crank_hot` `engine/quick_crank.cpp:320`: CLT ≥ limiar, ou parada recente na mesma energização | Mesmo objetivo. A MS42 compara com a CLT da parada (gravada), o OpenEMS usa a CLT absoluta. O ramo "parada recente" vem desligado (`oem_restart_window_s` = 0) | Média · [motor OpenEMS] |
 | `LV_PU`/`LV_PUC`, entrada e saída do corte: limiar por CLT e por A/C ligado, gradiente de rotação (`C_N_GRD_MIN`) e histerese grande ao entrar, reduzida depois de `C_CYCNR_HYS_PUC` | `fuel_decel_cut_update` `engine/fuel_calc.cpp:569`: APP fechado, CLT, vácuo (MAP), inibição pós-troca de marcha, entrada deslocada por CLT, histerese fixa de TPS/CLT/MAP | O OpenEMS tem gates que a MS42 não tem (MAP, marcha). Faltam o **gradiente de rotação** (saída antecipada em queda rápida para não morrer) e o limiar por A/C ligado | Média · [motor OpenEMS] |
 | `LV_PU_PUC_TRA_FAST`, desaceleração rápida (CHAP_5 1.2.3): decide se corta já ou espera | Ausente | Ligado ao retardo `IGA_PU_PUC` | Baixa · [motor OpenEMS] |
@@ -250,7 +250,7 @@ Não vale para a E83, mas vale para o OpenEMS no STM32: a falha não tem limite 
 
 | # | Lacuna | Seção | Prioridade |
 |---|---|---|---|
-| M1 | Partida abortada (`LV_ST_ES`): reduzir o prime em partidas repetidas e continuar o decaimento quando ele for ligado | §1 | **Alta** |
+| M1 | ~~Partida abortada (`LV_ST_ES`): prime inteiro repetido~~. **Feito por patch**, desligado até calibrar | §1 | Feita |
 | M2 | Transição partida → marcha sem degrau (`IP_TI_LGRD_AST__TCO`) | §2 | Média |
 | M3 | Pós-partida e decaimento de partida por **ciclos**, e não por tempo; eixo de temperatura da partida `TCO_ST`; ligar `oem_crank_decay` | §2 | Média |
 | M4 | Aquecimento 2D (carga × CLT, com `TCO_ST`) | §3 | Média |
@@ -265,6 +265,7 @@ Não vale para a E83, mas vale para o OpenEMS no STM32: a falha não tem limite 
 | M13 | Proteção do catalisador `TI_COP` (e o modelo de temperatura de escape), CAT-purge, limite com veículo parado | §3, §4, §8, §10C | Baixa |
 | M14 | **Nova.** Substituto de CLT em falha que não impeça a partida a frio | §10B | Média |
 | M15 | **Nova.** Modo de emergência pelo came com o virabrequim em falha | §10A | Baixa |
+| M16 | **Nova.** O corte por pedal no fundo só vale depois de o laço ver rpm; o prime pode sair antes, com o pedal no fundo | §1 | Média |
 
 **Onde o OpenEMS é igual ou melhor:**
 - tempo morto, ΔP e pulso pequeno;

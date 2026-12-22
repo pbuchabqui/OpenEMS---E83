@@ -1,0 +1,468 @@
+--- a/src/engine/oem_cal.h
++++ b/src/engine/oem_cal.h
+@@ -86,6 +86,14 @@
+ extern int16_t  oem_hot_restart_clt_axis_x10[kOemCrankCurvePts];
+ extern uint16_t oem_hot_restart_q8[kOemCrankCurvePts];
+ 
++// Partida repetida: se a tentativa anterior recebeu combustível e o motor não pegou, o combustível do prime (sem o
++// dead time) é multiplicado por oem_repeat_prime_pct por oem_repeat_prime_window_s segundos, e as voltas do
++// decaimento de partida continuam de onde pararam. page0[446] e [447]. Desligado fora de 1..100 % ou 1..254 s
++// (cobre NVM em branco, 0 ou 0xFF). Sem calibração: pede motor.
++extern uint8_t oem_repeat_prime_pct;
++extern uint8_t oem_repeat_prime_window_s;
++bool oem_repeat_prime_enabled() noexcept;
++
+ int16_t  oem_hot_restart_min_clt() noexcept;
+ // Fatores ×256 (256 = neutro, inclusive com a curva desligada ou neutra).
+ uint16_t oem_crank_decay_factor_q8(uint32_t revs_x1000) noexcept;
+--- a/src/engine/oem_cal.cpp
++++ b/src/engine/oem_cal.cpp
+@@ -14,6 +14,8 @@
+ 
+ uint8_t  oem_crank_ext_enable = 0u;
+ uint16_t oem_restart_window_s = 0u;
++uint8_t  oem_repeat_prime_pct = 0u;
++uint8_t  oem_repeat_prime_window_s = 0u;
+ int16_t  oem_hot_restart_min_clt_x10 = 0;
+ uint16_t oem_crank_decay_rev_axis[kOemCrankCurvePts] = {};
+ uint16_t oem_crank_decay_q8[kOemCrankCurvePts] = {};
+@@ -188,6 +190,11 @@
+     return interp_rpm(oem_knock_offset, rpm_x10);
+ }
+ 
++bool oem_repeat_prime_enabled() noexcept {
++    return oem_repeat_prime_pct >= 1u && oem_repeat_prime_pct <= 100u &&
++           oem_repeat_prime_window_s >= 1u && oem_repeat_prime_window_s <= 254u;
++}
++
+ int16_t oem_hot_restart_min_clt() noexcept {
+     return (oem_hot_restart_min_clt_x10 == 0) ? kHotRestartMinCltDefaultX10 : oem_hot_restart_min_clt_x10;
+ }
+@@ -332,6 +339,8 @@
+     oem_vvt_fault_err_x10 = (ferr > 600u) ? 600u : ferr;
+     const uint16_t fms = rd_u16(p + 88);
+     oem_vvt_fault_ms = (fms > 30000u) ? 30000u : fms;
++    oem_repeat_prime_pct = p[90];
++    oem_repeat_prime_window_s = p[91];
+     // Só com o VVT ativo o came pode andar mais que ±3 dentes entre bordas; desligado = como antes.
+     ems::drv::ckp_set_cmp_tooth_tol(oem_vvt_active()
+         ? ((oem_vvt_cmp_tol_teeth == 0u) ? 8u : oem_vvt_cmp_tol_teeth) : 0u);
+@@ -384,6 +393,8 @@
+     wr_u16(p + 84, oem_vvt_cam_ref_x10);
+     wr_u16(p + 86, oem_vvt_fault_err_x10);
+     wr_u16(p + 88, oem_vvt_fault_ms);
++    p[90] = oem_repeat_prime_pct;
++    p[91] = oem_repeat_prime_window_s;
+ }
+ 
+ void oem_cal_reset() noexcept {
+@@ -394,6 +405,8 @@
+     oem_dtc_overspeed_margin_rpm = 0u;
+     oem_crank_ext_enable = 0u;
+     oem_restart_window_s = 0u;
++    oem_repeat_prime_pct = 0u;
++    oem_repeat_prime_window_s = 0u;
+     oem_hot_restart_min_clt_x10 = 0;
+     for (uint8_t i = 0u; i < kOemCrankCurvePts; ++i) {
+         oem_crank_decay_rev_axis[i] = 0u;
+--- a/src/engine/quick_crank.h
++++ b/src/engine/quick_crank.h
+@@ -21,6 +21,9 @@
+                                     int16_t clt_x10,
+                                     int16_t base_spark_deg) noexcept;
+ 
++/// Combustível de partida ou prime entregue nesta tentativa (ver oem_repeat_prime_pct). Chamar do laço de fundo.
++void quick_crank_notify_fuel() noexcept;
++
+ uint32_t quick_crank_apply_pw_us(uint32_t base_pw_us,
+                                  uint16_t fuel_mult_x256,
+                                  uint32_t min_pw_us) noexcept;
+--- a/src/engine/quick_crank.cpp
++++ b/src/engine/quick_crank.cpp
+@@ -63,6 +63,14 @@
+ bool     g_have_stop = false;
+ uint32_t g_stop_ms = 0u;           // instante da última parada depois de ter girado
+ 
++// Partida repetida (oem_cal.h). "Tentativa" = do primeiro combustível até o virabrequim parar de vez (o mesmo
++// critério que rearma o prime). Estado em RAM: um reset na partida (queda de bateria) volta ao prime inteiro.
++bool g_attempt_fueled = false;
++bool g_attempt_caught = false;
++bool g_attempt_cranked = false;
++volatile bool g_abort_active = false;   ///< Lido na ISR do prime: a próxima tentativa é repetida
++uint32_t g_abort_ms = 0u;
++
+ // ── Estado do prime pulse (ISR-safe) ──────────────────────────────────────────
+ volatile uint8_t  g_prime_tooth_count = 0u;   ///< Dentes contados desde cranking
+ volatile bool     g_prime_done        = false; ///< Já disparado neste ciclo de partida
+@@ -228,8 +236,11 @@
+         static_cast<uint8_t>(sizeof(kCrankFuelMult) / sizeof(kCrankFuelMult[0])),
+         g_prime_clt_x10);
+     // REQ_FUEL from the configured engine (NVM), not the compile-time default.
+-    uint32_t pw = ((ems::engine::default_req_fuel_us() * static_cast<uint32_t>(mult)) >> 8u) +
+-        static_cast<uint32_t>(g_prime_dead_time_us);
++    uint32_t fuel_us = (ems::engine::default_req_fuel_us() * static_cast<uint32_t>(mult)) >> 8u;
++    if (g_abort_active && oem_repeat_prime_enabled()) {
++        fuel_us = (fuel_us * oem_repeat_prime_pct) / 100u;
++    }
++    uint32_t pw = fuel_us + static_cast<uint32_t>(g_prime_dead_time_us);
+     const uint16_t prime_max_pw_us = sanitized_prime_max_pw_us();
+     if (pw > prime_max_pw_us) { pw = prime_max_pw_us; }
+ 
+@@ -260,6 +271,15 @@
+     g_engine_ran        = false;
+     g_have_stop         = false;
+     g_stop_ms           = 0u;
++    g_attempt_fueled    = false;
++    g_attempt_caught    = false;
++    g_attempt_cranked   = false;
++    g_abort_active      = false;
++    g_abort_ms          = 0u;
++}
++
++void quick_crank_notify_fuel() noexcept {
++    g_attempt_fueled = true;
+ }
+ 
+ uint32_t quick_crank_revs_x1000() noexcept {
+@@ -298,11 +318,28 @@
+         g_prime_done = false;
+         g_prime_pending = false;
+         g_prime_pw_us = 0u;
++        // Fim da tentativa: decidido na parada, porque o prime seguinte sai dos dentes, antes de este laço
++        // voltar a ver a partida.
++        if (g_attempt_fueled && !g_attempt_caught && oem_repeat_prime_enabled()) {
++            // 1ª abortada de uma sequência sem ter entrado no crank (só o prime): as voltas são de outra partida.
++            if (!g_abort_active && !g_attempt_cranked) { g_crank_revs_x1000 = 0u; }
++            g_abort_active = true;
++            g_abort_ms = now_ms;
++        }
++        g_attempt_fueled = false;
++        g_attempt_caught = false;
++        g_attempt_cranked = false;
++    }
++    if (g_abort_active && (!oem_repeat_prime_enabled() ||
++                           (now_ms - g_abort_ms) >= static_cast<uint32_t>(oem_repeat_prime_window_s) * 1000u)) {
++        g_abort_active = false;
+     }
+ 
+     // Parada depois de ter girado: marca o instante (janela de partida a quente).
+     if (rpm_x10 >= sanitized_crank_exit_rpm_x10()) {
+         g_engine_ran = true;
++        g_attempt_caught = true;
++        g_abort_active = false;
+     } else if (rpm_x10 == 0u && g_engine_ran) {
+         g_engine_ran = false;
+         g_have_stop = true;
+@@ -310,10 +347,11 @@
+     }
+ 
+     if (cranking) {
++        g_attempt_cranked = true;
+         if (!g_prev_cranking) {
+             // Entrada no crank: zera as voltas e decide se é partida a quente (MS42
+             // ip_ti_st_rest__tco: CLT; aqui também a parada recente na mesma energização).
+-            g_crank_revs_x1000 = 0u;
++            if (!g_abort_active) { g_crank_revs_x1000 = 0u; }   // partida repetida: o decaimento continua
+             g_crank_last_ms = now_ms;
+             const uint32_t win_ms = static_cast<uint32_t>(oem_restart_window_s) * 1000u;
+             const bool recent = g_have_stop && win_ms != 0u && (now_ms - g_stop_ms) < win_ms;
+--- a/src/engine/engine_calc.cpp
++++ b/src/engine/engine_calc.cpp
+@@ -385,6 +385,10 @@
+     const bool fuel_cut_active =
+         g_rev_limit_active || fuel_protect_cut || half_fuel_lockout ||
+         fuel_inj_duty_cut_active();
++    // O flood clear corta a injeção sem entrar em fuel_cut_active: tem de ser testado à parte.
++    if (qc.cranking && (full_sync || allow_half_crank_batch) && !flood_clear && !fuel_cut_active) {
++        quick_crank_notify_fuel();
++    }
+ 
+     // (1) FULL_SYNC: running fuel path (VE / trims / AE / X-τ when not crank-ASE).
+     if (full_sync && !fuel_protect_cut) {
+@@ -632,6 +636,7 @@
+         : quick_crank_consume_prime();
+     if (prime_pw != 0u && !output_test_active()) {
+         ::ecu_sched_fire_prime_pulse(prime_pw);
++        quick_crank_notify_fuel();
+     } else if (prime_blocked) {
+         // Drop pending prime so protect/flood cannot fire after condition clears mid-tooth.
+         static_cast<void>(quick_crank_consume_prime());
+--- a/test/test_oem.cpp
++++ b/test/test_oem.cpp
+@@ -50,8 +50,114 @@
+     return out;
+ }
+ 
++// Parado por `ms` (rearma o prime e encerra a tentativa).
++void stop_for(uint32_t& now, uint32_t ms) {
++    for (uint32_t t = 0u; t <= ms; t += 2u) {
++        quick_crank_update(now, 0u, true, 900, 10);
++        now += 2u;
++    }
++}
++
++// Três dentes a 200 rpm, sem nenhum quick_crank_update no meio: devolve a PW do prime.
++uint32_t prime_from_teeth() {
++    ems::drv::CkpSnapshot s{};
++    s.tooth_period_ns = 5000000u;
++    for (int i = 0; i < 3; ++i) { ems::drv::prime_on_tooth(s); }
++    return quick_crank_consume_prime();
++}
++
+ }  // namespace
+ 
++void test_oem_repeat_prime(void) {
++    section("Partida repetida: prime reduzido depois de tentativa abortada");
++    oem_cal_reset();
++    quick_crank_reset();
++    quick_crank_set_prime_context(900, 500u);
++    uint32_t now = 1000u;
++    stop_for(now, 300u);
++    const uint32_t full = prime_from_teeth();
++    CHECK_TRUE(full > 500u, "prime inteiro");
++    // Desligado: abortar não muda nada.
++    quick_crank_notify_fuel();
++    stop_for(now, 300u);
++    CHECK_EQ(prime_from_teeth(), full, "padrão: mesmo prime depois de abortar");
++    // NVM em branco (0xFF) também é desligado.
++    uint8_t page0[512];
++    std::memset(page0, 0xFF, sizeof(page0));
++    oem_apply_page0(page0, sizeof(page0));
++    CHECK_FALSE(oem_repeat_prime_enabled(), "0xFF = desligado");
++    oem_repeat_prime_pct = 101u;
++    oem_repeat_prime_window_s = 10u;
++    CHECK_FALSE(oem_repeat_prime_enabled(), "acima de 100 % = desligado");
++    oem_cal_reset();
++    std::memset(page0, 0, sizeof(page0));
++    page0[446] = 50u;
++    page0[447] = 10u;
++    oem_apply_page0(page0, sizeof(page0));
++    CHECK_TRUE(oem_repeat_prime_enabled(), "carregado da página 0");
++    uint8_t out[512] = {};
++    oem_serialize_to_page0(out, sizeof(out));
++    CHECK_EQ(out[446], 50u, "serializa o percentual");
++    CHECK_EQ(out[447], 10u, "serializa a janela");
++
++    quick_crank_reset();
++    quick_crank_set_prime_context(900, 500u);
++    stop_for(now, 300u);
++    CHECK_EQ(prime_from_teeth(), full, "1ª tentativa: inteiro");
++    quick_crank_notify_fuel();
++    stop_for(now, 300u);
++    const uint32_t half = 500u + (full - 500u) / 2u;
++    CHECK_EQ(prime_from_teeth(), half, "abortada: metade do combustível, dead time inteiro");
++    quick_crank_notify_fuel();
++    stop_for(now, 300u);
++    CHECK_EQ(prime_from_teeth(), half, "segunda abortada seguida: continua reduzido, sem acumular");
++    stop_for(now, 11000u);
++    CHECK_EQ(prime_from_teeth(), full, "fora da janela: inteiro");
++    // Prime descartado (sem notify_fuel) não reduz o seguinte.
++    stop_for(now, 300u);
++    CHECK_EQ(prime_from_teeth(), full, "sem combustível entregue: inteiro");
++
++    // Voltas do decaimento: continuam depois de abortar no crank, zeram depois de pegar.
++    quick_crank_reset();
++    stop_for(now, 300u);
++    crank_for(now, 3000u, 900, 1000u);
++    quick_crank_notify_fuel();
++    const uint32_t revs = quick_crank_revs_x1000();
++    CHECK_TRUE(revs > 4000u, "voltas da 1ª tentativa");
++    stop_for(now, 300u);
++    quick_crank_update(now, 3000u, true, 900, 10);
++    CHECK_EQ(quick_crank_revs_x1000(), revs, "nova tentativa continua as voltas");
++    quick_crank_notify_fuel();
++    quick_crank_update(now, 9000u, true, 900, 10);   // pegou
++    stop_for(now, 300u);
++    CHECK_EQ(prime_from_teeth(), full, "pegou e parou: prime inteiro");
++    quick_crank_update(now, 3000u, true, 900, 10);
++    CHECK_EQ(quick_crank_revs_x1000(), 0u, "e voltas zeradas");
++
++    // Tentativa só com prime depois de uma partida boa: não herda as voltas dela.
++    quick_crank_reset();
++    stop_for(now, 300u);
++    crank_for(now, 3000u, 900, 1000u);
++    quick_crank_update(now, 9000u, true, 900, 10);
++    stop_for(now, 300u);
++    quick_crank_notify_fuel();
++    stop_for(now, 300u);
++    quick_crank_update(now, 3000u, true, 900, 10);
++    CHECK_EQ(quick_crank_revs_x1000(), 0u, "só prime: decaimento começa do zero");
++
++    // Estouro do contador de ms no meio da janela.
++    quick_crank_reset();
++    now = 0xFFFFFFFFu - 2000u;
++    stop_for(now, 300u);
++    quick_crank_notify_fuel();
++    stop_for(now, 4000u);
++    CHECK_EQ(prime_from_teeth(), half, "janela atravessa o estouro do ms");
++    stop_for(now, 8000u);
++    CHECK_EQ(prime_from_teeth(), full, "e expira depois dele");
++    oem_cal_reset();
++    quick_crank_reset();
++}
++
+ void test_oem_crank_defaults_unchanged(void) {
+     section("OEM item 5: com o bloco zerado o multiplicador de partida é o de antes");
+     oem_cal_reset();
+--- a/test/test_engine_calc.cpp
++++ b/test/test_engine_calc.cpp
+@@ -22,6 +22,7 @@
+ #include "engine/limp_gating.h"
+ #include "engine/cut_reason.h"
+ #include "engine/map_estimator.h"
++#include "engine/oem_cal.h"
+ #include "engine/quick_crank.h"
+ #include "engine/spark_skip.h"
+ #include "engine/table3d.h"
+@@ -140,8 +141,62 @@
+     return open + dead;
+ }
+ 
++// Virabrequim parado (encerra a tentativa e rearma o prime) e, depois, três dentes a 200 rpm.
++void stopped(uint32_t& t) {
++    for (int i = 0; i < 200; ++i) { t += 2u; quick_crank_update(t, 0u, true, 900, 0); }
++}
++void three_teeth() {
++    ems::drv::CkpSnapshot s{};
++    s.tooth_period_ns = 5000000u;
++    for (int i = 0; i < 3; ++i) { ems::drv::prime_on_tooth(s); }
++}
++uint32_t next_prime(uint32_t& t) {
++    stopped(t);
++    three_teeth();
++    return quick_crank_consume_prime();
++}
++
+ }  // namespace
+ 
++void test_engine_calc_repeat_prime(void) {
++    section("engine_calc: a delivered prime or cranking fuel counts as an attempt (repeat prime)");
++    reset_all();
++    oem_cal_reset();
++    oem_repeat_prime_pct = 50u;
++    oem_repeat_prime_window_s = 10u;
++    tables_flat(60, 1000, 22);
++    uint32_t t = 1000u;
++    const uint32_t full = next_prime(t);
++    // Prime entregue pelo passo do motor, sem chegar a sincronizar.
++    quick_crank_reset();
++    stopped(t);
++    three_teeth();
++    EngineCalcIn in = input_at(t, 200u, 95u, 0u, ems::drv::SyncState::WAIT_GAP);
++    in.snap.rpm_x10 = 0u;
++    engine_calc_step(in);
++    CHECK_TRUE(next_prime(t) < full, "prime delivered, engine did not catch: reduced");
++    // Injeção de partida.
++    quick_crank_reset();
++    engine_calc_reset();
++    stopped(t);
++    run(t, 0.2, 250u, 95u, 0u, ems::drv::SyncState::HALF_SYNC);
++    CHECK_TRUE(next_prime(t) < full, "cranking fuel: reduced");
++    // Pedal no fundo (flood clear): nada entregue.
++    quick_crank_reset();
++    engine_calc_reset();
++    stopped(t);
++    run(t, 0.2, 250u, 95u, 1000u, ems::drv::SyncState::HALF_SYNC);
++    CHECK_EQ(next_prime(t), full, "flood clear: no fuel, full prime");
++    quick_crank_reset();
++    engine_calc_reset();
++    stopped(t);
++    run(t, 0.2, 250u, 95u, 1000u, ems::drv::SyncState::FULL_SYNC);
++    CHECK_EQ(next_prime(t), full, "flood clear in full sync: no fuel, full prime");
++    tables_restore();
++    oem_cal_reset();
++    quick_crank_reset();
++}
++
+ void test_engine_calc_pw_matches_physics(void) {
+     section("engine_calc: injector pulse at the scheduler = physics (idle / part / full load)");
+     struct Pt { uint32_t rpm; uint16_t map_kpa; uint8_t ve; uint16_t app; };
+--- a/test/suite_registry.h
++++ b/test/suite_registry.h
+@@ -157,6 +157,7 @@
+ void test_oem_crank_defaults_unchanged(void);
+ void test_oem_crank_decay_by_revs(void);
+ void test_oem_hot_restart(void);
++void test_oem_repeat_prime(void);
+ void test_oem_page5_sanitize(void);
+ void test_oem_knock_normalized(void);
+ void test_oem_knock_learning(void);
+@@ -355,6 +356,7 @@
+ void test_engine_calc_pw_matches_physics(void);
+ void test_engine_calc_advance_and_timing_light(void);
+ void test_engine_calc_cranking(void);
++void test_engine_calc_repeat_prime(void);
+ void test_engine_calc_cuts(void);
+ void test_datalog_block_format(void);
+ void test_datalog_sequence_and_latency(void);
+--- a/test/run_all.cpp
++++ b/test/run_all.cpp
+@@ -212,6 +212,7 @@
+     test_oem_crank_defaults_unchanged();
+     test_oem_crank_decay_by_revs();
+     test_oem_hot_restart();
++    test_oem_repeat_prime();
+     test_oem_page5_sanitize();
+     test_oem_knock_normalized();
+     test_oem_knock_learning();
+@@ -470,6 +471,7 @@
+     test_engine_calc_pw_matches_physics();
+     test_engine_calc_advance_and_timing_light();
+     test_engine_calc_cranking();
++    test_engine_calc_repeat_prime();
+     test_engine_calc_cuts();
+ 
+     printf("\n=== DATALOG (cartão SD, blocos brutos) ===");
+--- a/tools/openems_dash/protocol.py
++++ b/tools/openems_dash/protocol.py
+@@ -768,6 +768,8 @@
+     ("vvt_cam_ref_x10",             440, 1, "H", 0.1),   # crank deg of the cam edge at rest (0 = not set)
+     ("vvt_fault_err_x10",           442, 1, "H", 0.1),   # cam deg (0 = 5.0)
+     ("vvt_fault_ms",                444, 1, "H", 1.0),   # ms (0 = 2000)
++    ("repeat_prime_pct",            446, 1, "B", 1.0),   # % of the prime fuel on a retry; 0 = off
++    ("repeat_prime_window_s",       447, 1, "B", 1.0),   # s after an aborted start; 0 = off
+ ]
+ 
+ FIELD_PAGES = {0: PAGE0_FIELDS, 5: PAGE5_FIELDS, 6: PAGE6_FIELDS, 7: PAGE7_FIELDS}
+@@ -800,6 +802,8 @@
+     (0, "dtc_overspeed_margin_rpm"): (0, 3000),
+     (0, "crank_ext_enable"): (0, 3),
+     (0, "restart_window_s"): (0, 7200),
++    (0, "repeat_prime_pct"): (0, 100),
++    (0, "repeat_prime_window_s"): (0, 254),
+     (0, "hot_restart_min_clt_x10"): (0.0, 150.0),
+     (0, "knock_mode"): (0, 1),
+     (0, "knock_event_threshold"): (0, 16),
+--- a/tools/ts/openems.ini
++++ b/tools/ts/openems.ini
+@@ -225,6 +225,8 @@
+       dtcVbattLow         = scalar, U16, 358, "V",      0.001, 0, 0, 14, 2
+       dtcVbattHigh        = scalar, U16, 360, "V",      0.001, 0, 0, 20, 2
+       dtcOverspeedMargin  = scalar, U16, 362, "RPM",    1.0, 0, 0, 3000, 0
++      repeatPrimePct      = scalar, U08, 446, "%",      1.0, 0, 0, 100, 0
++      repeatPrimeWindowS  = scalar, U08, 447, "s",      1.0, 0, 0, 254, 0
+       crankExtEnable      = bits,   U08, 364, [0:1], "Off", "Decay by revs", "Hot restart", "Both"
+       restartWindowS      = scalar, U16, 366, "s",      1.0, 0, 0, 7200, 0
+       hotRestartMinClt    = scalar, S16, 368, "C",      0.1, 0, 0, 150, 1
+@@ -565,6 +567,8 @@
+       field = "AE max PW",               aeMaxPw
+       field = "#OEM crank extensions (0 = off). Curves: Cranking Decay / Hot Restart."
+       field = "Crank fuel extensions",   crankExtEnable
++      field = "Retry prime fuel (0 = off)", repeatPrimePct
++      field = "Retry within (0 = off)",     repeatPrimeWindowS
+       field = "Hot restart: stop within (0 = CLT only)", restartWindowS
+       field = "Hot restart: CLT from (0 = 90 C)", hotRestartMinClt
+ 
+--- a/docs/fueling_system.md
++++ b/docs/fueling_system.md
+@@ -62,6 +62,10 @@
+ 
+ Os bytes 64-95 da página 0x05 eram de uma curva de aquecimento removida. A carga saneia as duas curvas (eixo não crescente ou valor fora de 32..1024 zera a curva inteira, que vira neutra), e o bit de habilitação na page0 garante que sobra antiga nesses bytes não age. O prime pulse não usa esses fatores. Curvas e janela ainda sem calibração: pedem motor.
+ 
++### Partida repetida (só E83)
++
++Depois de uma tentativa que recebeu combustível (prime entregue ou injeção de partida) e não pegou, o combustível do prime, sem o dead time, é multiplicado por `oem_repeat_prime_pct` (page0[446]) durante `oem_repeat_prime_window_s` (page0[447]), contados da parada, e as voltas do decaimento de partida continuam de onde pararam. Desligado por padrão (e com 0 ou 0xFF). O estado fica em RAM: um reset na partida volta ao prime inteiro. O prime é dado como entregue quando o agendador é chamado; se o backend o recusar, a redução vale mesmo assim. Sem calibração: pede motor.
++
+ ## Autoridade do LTFT
+ 
+ O LTFT multiplicativo é limitado a ±25 % em RAM, mesmo que `ltft_mult_clamp_pct_x10` peça mais: a NVM guarda cada célula em int8 de 1 %, limitado a ±25. O LTFT aditivo vai até ±6350 µs (int8 de 50 µs).
