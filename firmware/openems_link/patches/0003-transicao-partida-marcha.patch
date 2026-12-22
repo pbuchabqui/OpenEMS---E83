@@ -1,0 +1,410 @@
+--- a/docs/fueling_system.md
++++ b/docs/fueling_system.md
+@@ -66,6 +66,8 @@
+ 
+ Depois de uma tentativa que recebeu combustível (prime entregue ou injeção de partida) e não pegou, o combustível do prime, sem o dead time, é multiplicado por `oem_repeat_prime_pct` (page0[446]) durante `oem_repeat_prime_window_s` (page0[447]), contados da parada, e as voltas do decaimento de partida continuam de onde pararam. Desligado por padrão (e com 0 ou 0xFF). O estado fica em RAM: um reset na partida volta ao prime inteiro. O prime é dado como entregue quando o agendador é chamado; se o backend o recusar, a redução vale mesmo assim. Sem calibração: pede motor.
+ 
++Na saída da partida o pulso passa do de partida ao de marcha de um passo para o outro. Com `oem_crank_exit_blend_revs` (page0[448]) a diferença entre os dois é somada ao pulso de marcha e levada a zero nesse número de voltas; MAP e pedal continuam valendo, qualquer corte de combustível encerra a transição e STFT/LTFT esperam. Desligado por padrão (0 ou 0xFF). Sem calibração: pede motor.
++
+ ## Autoridade do LTFT
+ 
+ O LTFT multiplicativo é limitado a ±25 % em RAM, mesmo que `ltft_mult_clamp_pct_x10` peça mais: a NVM guarda cada célula em int8 de 1 %, limitado a ±25. O LTFT aditivo vai até ±6350 µs (int8 de 50 µs).
+--- a/src/engine/engine_calc.cpp
++++ b/src/engine/engine_calc.cpp
+@@ -557,9 +557,15 @@
+             : ign_running_advance_x10(
+                   calc_total_advance_x10(base_advance_x10, corr));
+         // Decel / flood: force PW=0 (do not apply min_pw floor).
+-        const uint32_t quick_crank_pw_us =
+-            (decel_cut_active || flood_clear) ? 0u :
+-            quick_crank_flow_us(qc, final_pw_us_base);
++        // DFCO e flood clear chegam como fluxo nulo, que também encerra.
++        const bool blend_cut = fuel_cut_active || (::ecu_sched_get_inj_inhibit_mask() != 0u);
++        bool exit_blend = false;
++        const uint32_t quick_crank_pw_us = quick_crank_exit_blend(
++            qc.cranking, snap.rpm_x10,
++            (decel_cut_active || flood_clear) ? 0u : quick_crank_flow_us(qc, final_pw_us_base),
++            blend_cut, kAePeriodMs, exit_blend);
++        // Durante a transição o combustível não é o do mapa: STFT/LTFT esperam, pelo mesmo caminho do transiente.
++        if (exit_blend) { fuel_trim_note_transient(); }
+         // Formula is flow + dead×openings (seq: +1 dead, semi: +2).
+         // The pin splits that total across the openings; the gauge
+         // shows the formula, not one opening.
+@@ -595,6 +601,8 @@
+ 
+         const uint32_t crank_flow_us = quick_crank_flow_us(qc, 0u);
+         s_out.net_pw_us = crank_flow_us;
++        bool exit_blend = false;
++        (void)quick_crank_exit_blend(true, snap.rpm_x10, crank_flow_us, fuel_cut_active, kAePeriodMs, exit_blend);
+         // Cranking batch is simultaneous: formula flow+2×dead.
+         uint32_t cycle_on_us = 0u;
+         const uint32_t inj_pw_ticks = inj_finish_pw(
+@@ -617,9 +625,11 @@
+         s_out.net_pw_us = 0u;
+         fuel_ae_notify_pulse(0);
+         fuel_pw_limit_drop_reset();
++        quick_crank_exit_blend_reset();
+     } else {
+         // No sync / engine stopped: the next PW is not a fall from the previous one.
+         fuel_pw_limit_drop_reset();
++        quick_crank_exit_blend_reset();
+         s_out.pw_ms_x10 = 0u;   // telemetria "0 sob corte": sem sync não há injeção
+         s_out.net_pw_us = 0u;
+     }
+--- a/src/engine/oem_cal.cpp
++++ b/src/engine/oem_cal.cpp
+@@ -16,6 +16,7 @@
+ uint16_t oem_restart_window_s = 0u;
+ uint8_t  oem_repeat_prime_pct = 0u;
+ uint8_t  oem_repeat_prime_window_s = 0u;
++uint8_t  oem_crank_exit_blend_revs = 0u;
+ int16_t  oem_hot_restart_min_clt_x10 = 0;
+ uint16_t oem_crank_decay_rev_axis[kOemCrankCurvePts] = {};
+ uint16_t oem_crank_decay_q8[kOemCrankCurvePts] = {};
+@@ -195,6 +196,10 @@
+            oem_repeat_prime_window_s >= 1u && oem_repeat_prime_window_s <= 254u;
+ }
+ 
++bool oem_crank_exit_blend_enabled() noexcept {
++    return oem_crank_exit_blend_revs >= 1u && oem_crank_exit_blend_revs <= 254u;
++}
++
+ int16_t oem_hot_restart_min_clt() noexcept {
+     return (oem_hot_restart_min_clt_x10 == 0) ? kHotRestartMinCltDefaultX10 : oem_hot_restart_min_clt_x10;
+ }
+@@ -341,6 +346,7 @@
+     oem_vvt_fault_ms = (fms > 30000u) ? 30000u : fms;
+     oem_repeat_prime_pct = p[90];
+     oem_repeat_prime_window_s = p[91];
++    oem_crank_exit_blend_revs = p[92];
+     // Só com o VVT ativo o came pode andar mais que ±3 dentes entre bordas; desligado = como antes.
+     ems::drv::ckp_set_cmp_tooth_tol(oem_vvt_active()
+         ? ((oem_vvt_cmp_tol_teeth == 0u) ? 8u : oem_vvt_cmp_tol_teeth) : 0u);
+@@ -395,6 +401,7 @@
+     wr_u16(p + 88, oem_vvt_fault_ms);
+     p[90] = oem_repeat_prime_pct;
+     p[91] = oem_repeat_prime_window_s;
++    p[92] = oem_crank_exit_blend_revs;
+ }
+ 
+ void oem_cal_reset() noexcept {
+@@ -407,6 +414,7 @@
+     oem_restart_window_s = 0u;
+     oem_repeat_prime_pct = 0u;
+     oem_repeat_prime_window_s = 0u;
++    oem_crank_exit_blend_revs = 0u;
+     oem_hot_restart_min_clt_x10 = 0;
+     for (uint8_t i = 0u; i < kOemCrankCurvePts; ++i) {
+         oem_crank_decay_rev_axis[i] = 0u;
+--- a/src/engine/oem_cal.h
++++ b/src/engine/oem_cal.h
+@@ -94,6 +94,12 @@
+ extern uint8_t oem_repeat_prime_window_s;
+ bool oem_repeat_prime_enabled() noexcept;
+ 
++// ── Transição partida → marcha ───────────────────────────────────────────────
++// Voltas em que a diferença entre o pulso de partida e o de marcha é levada a zero. page0[448].
++// Desligado com 0 ou 0xFF (padrão).
++extern uint8_t oem_crank_exit_blend_revs;
++bool oem_crank_exit_blend_enabled() noexcept;
++
+ int16_t  oem_hot_restart_min_clt() noexcept;
+ // Fatores ×256 (256 = neutro, inclusive com a curva desligada ou neutra).
+ uint16_t oem_crank_decay_factor_q8(uint32_t revs_x1000) noexcept;
+--- a/src/engine/quick_crank.cpp
++++ b/src/engine/quick_crank.cpp
+@@ -256,7 +256,54 @@
+ // Flood-clear APP threshold (pct×10). 700 = 70% pedal/TPS during crank → cut fuel.
+ uint16_t crank_flood_tps_x10 = 700u;
+ 
++namespace {
++bool     g_blend_crank_valid = false;   // o passo anterior foi de partida e injetou
++bool     g_blend_active = false;
++uint32_t g_blend_crank_flow_us = 0u;
++int32_t  g_blend_diff_us = 0;
++uint32_t g_blend_revs_x1000 = 0u;
++}  // namespace
++
++void quick_crank_exit_blend_reset() noexcept {
++    g_blend_crank_valid = false;
++    g_blend_active = false;
++}
++
++uint32_t quick_crank_exit_blend(bool cranking, uint32_t rpm_x10, uint32_t flow_us, bool cut,
++                                uint16_t dt_ms, bool& active) noexcept {
++    active = false;
++    const uint32_t total = static_cast<uint32_t>(oem_crank_exit_blend_revs) * 1000u;
++    if (!oem_crank_exit_blend_enabled() || cut || rpm_x10 == 0u || flow_us == 0u) {
++        quick_crank_exit_blend_reset();
++        return flow_us;
++    }
++    if (cranking) {
++        g_blend_crank_valid = true;
++        g_blend_crank_flow_us = flow_us;
++        return flow_us;
++    }
++    if (g_blend_crank_valid) {
++        g_blend_crank_valid = false;
++        g_blend_active = true;
++        g_blend_diff_us = static_cast<int32_t>(g_blend_crank_flow_us) - static_cast<int32_t>(flow_us);
++        g_blend_revs_x1000 = 0u;
++    } else if (g_blend_active) {
++        // voltas×1000 = rpm_x10 × dt_ms / 600
++        g_blend_revs_x1000 += static_cast<uint32_t>((static_cast<uint64_t>(rpm_x10) * dt_ms) / 600u);
++    }
++    if (!g_blend_active) { return flow_us; }
++    if (g_blend_revs_x1000 >= total) {
++        g_blend_active = false;
++        return flow_us;
++    }
++    const int64_t out = static_cast<int64_t>(flow_us) +
++                        (static_cast<int64_t>(g_blend_diff_us) * (total - g_blend_revs_x1000)) / total;
++    active = true;
++    return (out <= 0) ? 0u : static_cast<uint32_t>(out);
++}
++
+ void quick_crank_reset() noexcept {
++    quick_crank_exit_blend_reset();
+     g_prev_cranking = false;
+     g_afterstart_active = false;
+     g_afterstart_start_ms = 0u;
+--- a/src/engine/quick_crank.h
++++ b/src/engine/quick_crank.h
+@@ -24,6 +24,14 @@
+ /// Combustível de partida ou prime entregue nesta tentativa (ver oem_repeat_prime_pct). Chamar do laço de fundo.
+ void quick_crank_notify_fuel() noexcept;
+ 
++/// Transição partida → marcha. Recebe o fluxo (sem dead time) de cada passo com injeção e, na saída da partida,
++/// soma ao de marcha a diferença para o último de partida, zerada em oem_crank_exit_blend_revs voltas. Só a
++/// diferença é guardada: MAP e pedal continuam valendo. Corte, parada, volta à partida ou fluxo nulo encerram.
++/// Com a calibração desligada devolve flow_us. `active` diz se o fluxo devolvido leva a diferença.
++uint32_t quick_crank_exit_blend(bool cranking, uint32_t rpm_x10, uint32_t flow_us, bool cut,
++                                uint16_t dt_ms, bool& active) noexcept;
++void quick_crank_exit_blend_reset() noexcept;
++
+ uint32_t quick_crank_apply_pw_us(uint32_t base_pw_us,
+                                  uint16_t fuel_mult_x256,
+                                  uint32_t min_pw_us) noexcept;
+--- a/test/run_all.cpp
++++ b/test/run_all.cpp
+@@ -473,6 +473,7 @@
+     test_engine_calc_advance_and_timing_light();
+     test_engine_calc_cranking();
+     test_engine_calc_repeat_prime();
++    test_engine_calc_crank_exit_blend();
+     test_engine_calc_clt_fault_cold_start();
+     test_engine_calc_cuts();
+ 
+--- a/test/suite_registry.h
++++ b/test/suite_registry.h
+@@ -358,6 +358,7 @@
+ void test_engine_calc_advance_and_timing_light(void);
+ void test_engine_calc_cranking(void);
+ void test_engine_calc_repeat_prime(void);
++void test_engine_calc_crank_exit_blend(void);
+ void test_engine_calc_clt_fault_cold_start(void);
+ void test_engine_calc_cuts(void);
+ void test_datalog_block_format(void);
+--- a/test/test_engine_calc.cpp
++++ b/test/test_engine_calc.cpp
+@@ -23,6 +23,8 @@
+ #include "engine/cut_reason.h"
+ #include "engine/map_estimator.h"
+ #include "engine/oem_cal.h"
++#include <initializer_list>
++#include <vector>
+ #include "hal/adc.h"
+ #include "test/fixtures.h"
+ #include "engine/quick_crank.h"
+@@ -196,6 +198,155 @@
+     tables_restore();
+     reset_all();
+ }
++
++namespace {
++// Pulso por passo de 2 ms: 1 s de partida a 250 rpm e depois a 900 rpm.
++struct ExitRun {
++    double crank = 0.0;
++    std::vector<double> run;
++};
++ExitRun exit_run(uint8_t revs, int16_t clt, bool map_falls, int steps = 1000,
++                 ems::drv::SyncState crank_state = ems::drv::SyncState::FULL_SYNC) {
++    reset_all();
++    oem_crank_exit_blend_revs = revs;
++    uint32_t t = 1000u;
++    ExitRun r;
++    auto step = [&](uint32_t rpm, uint16_t map, ems::drv::SyncState st) {
++        t += 2u;
++        EngineCalcIn in = input_at(t, rpm, map, 0u, st);
++        in.sensors.clt_degc_x10 = clt;
++        return engine_calc_step(in).inj_pw_ticks / 62.5;
++    };
++    for (int i = 0; i < 500; ++i) { r.crank = step(250u, 95u, crank_state); }
++    for (int i = 0; i < steps; ++i) {
++        const uint16_t map = (map_falls && i < 250) ? static_cast<uint16_t>(95 - (60 * i) / 250)
++                                                    : static_cast<uint16_t>(map_falls ? 35u : 95u);
++        r.run.push_back(step(900u, map, ems::drv::SyncState::FULL_SYNC));
++    }
++    return r;
++}
++}  // namespace
++
++void test_engine_calc_crank_exit_blend(void) {
++    section("engine_calc: transição partida → marcha sem degrau");
++    oem_cal_reset();
++    tables_flat(60, 1000, 22);
++    constexpr uint8_t kRevs = 15u;          // 15 voltas a 900 rpm = 1 s = 500 passos
++    for (const bool falls : {false, true}) {
++        const ExitRun off = exit_run(0u, 200, falls);
++        const ExitRun on = exit_run(kRevs, 200, falls);
++        const double step_off = off.crank - off.run[0];
++        CHECK_TRUE(step_off > 0.25 * off.crank, "desligada: há o degrau");
++        CHECK_TRUE(std::fabs(on.run[0] - on.crank) < 2.0, "ligada: o 1º passo de marcha é o da partida");
++        const double mid = (on.run[250] - off.run[250]) / step_off;
++        CHECK_TRUE(mid > 0.42 && mid < 0.58, "na metade das voltas, metade da diferença");
++        bool bounded = true;
++        for (int i = 1; i < 495; ++i) {
++            const double d = on.run[i] - off.run[i];
++            if (d <= 0.0 || d > on.run[i - 1] - off.run[i - 1] + 1.0) { bounded = false; }
++        }
++        CHECK_TRUE(bounded, "a diferença só diminui, sobre o pulso de marcha do momento");
++        CHECK_TRUE(on.run[490] > off.run[490], "antes das N voltas ainda há diferença");
++        CHECK_TRUE(on.run[505] == off.run[505] && on.run[999] == off.run[999], "depois: igual ao pulso de marcha");
++    }
++    const ExitRun off = exit_run(0u, 200, false);
++    const ExitRun ff = exit_run(255u, 200, false);
++    CHECK_TRUE(off.run == ff.run && off.crank == ff.crank, "0xFF = desligada, pulso idêntico");
++    const ExitRun half = exit_run(kRevs, 200, false, 10, ems::drv::SyncState::HALF_SYNC);
++    CHECK_TRUE(std::fabs(half.run[0] - half.crank) < 0.02 * half.crank, "partida em HALF_SYNC também");
++
++    // Interrupções no meio da transição: a mesma sequência, ligada e desligada, volta a dar o mesmo pulso.
++    auto after = [](uint8_t revs, uint32_t rpm, ems::drv::SyncState st) {
++        exit_run(revs, 200, false, 50);
++        uint32_t t = 100000u;
++        double last = 0.0;
++        for (int i = 0; i < 3; ++i) {
++            EngineCalcIn in = input_at(t += 2u, i == 0 ? rpm : 900u, 95u, 0u,
++                                       i == 0 ? st : ems::drv::SyncState::FULL_SYNC);
++            in.sensors.clt_degc_x10 = 200;
++            last = engine_calc_step(in).inj_pw_ticks / 62.5;
++        }
++        return last;
++    };
++    const uint32_t over_rpm = rev_limit_rpm_x10 / 10u + 500u;
++    CHECK_TRUE(after(kRevs, 900u, ems::drv::SyncState::FULL_SYNC) >
++                   1.2 * after(0u, 900u, ems::drv::SyncState::FULL_SYNC), "sem interrupção: ainda na transição");
++    CHECK_EQ(after(kRevs, 900u, ems::drv::SyncState::LOSS_OF_SYNC),
++             after(0u, 900u, ems::drv::SyncState::LOSS_OF_SYNC), "perda de sincronismo encerra");
++    CHECK_EQ(after(kRevs, over_rpm, ems::drv::SyncState::FULL_SYNC),
++             after(0u, over_rpm, ems::drv::SyncState::FULL_SYNC), "corte por giro encerra");
++    for (const uint32_t rpm : {900u, over_rpm}) {
++        CHECK_EQ(after(kRevs, rpm, ems::drv::SyncState::HALF_SYNC),
++                 after(0u, rpm, ems::drv::SyncState::HALF_SYNC), "queda para HALF_SYNC (só faísca) encerra");
++    }
++    // Morreu logo depois de pegar: volta à partida e a transição recomeça.
++    const ExitRun stall = exit_run(kRevs, 200, false, 50);
++    uint32_t t = 100000u;
++    auto one = [&t](uint32_t rpm) {
++        EngineCalcIn in = input_at(t += 2u, rpm, 95u, 0u);
++        in.sensors.clt_degc_x10 = 200;
++        return engine_calc_step(in).inj_pw_ticks / 62.5;
++    };
++    CHECK_TRUE(std::fabs(one(250u) - stall.crank) < 2.0, "voltou à partida: pulso de partida");
++    CHECK_TRUE(std::fabs(one(900u) - stall.crank) < 2.0, "e a transição recomeça");
++
++    // Direto: corte, parada, fluxo nulo e marcha mais rica que a partida.
++    oem_crank_exit_blend_revs = 10u;
++    bool on = false;
++    auto blend = [&on](bool cranking, uint32_t rpm_x10, uint32_t flow, bool cut = false) {
++        return quick_crank_exit_blend(cranking, rpm_x10, flow, cut, 2u, on);
++    };
++    auto start = [&blend](uint32_t crank_flow, uint32_t run_flow) {
++        quick_crank_exit_blend_reset();
++        blend(true, 2500u, crank_flow);
++        return blend(false, 9000u, run_flow);
++    };
++    CHECK_EQ(start(8000u, 5000u), 8000u, "continua no fluxo de partida");
++    CHECK_EQ(blend(false, 9000u, 5000u, true), 5000u, "corte: fluxo de marcha");
++    CHECK_EQ(blend(false, 9000u, 5000u), 5000u, "e não volta");
++    start(8000u, 5000u);
++    blend(false, 0u, 5000u);
++    CHECK_EQ(blend(false, 9000u, 5000u), 5000u, "parada encerra");
++    start(8000u, 5000u);
++    CHECK_EQ(blend(false, 9000u, 0u), 0u, "fluxo nulo fica nulo");
++    CHECK_EQ(blend(false, 9000u, 5000u), 5000u, "e encerra");
++    quick_crank_exit_blend_reset();
++    blend(true, 2500u, 8000u);
++    blend(true, 2500u, 8000u, true);
++    CHECK_EQ(blend(false, 9000u, 5000u), 5000u, "corte na partida (flood): sem transição");
++    CHECK_EQ(start(4000u, 6000u), 4000u, "marcha mais rica: a diferença é negativa");
++    CHECK_TRUE(on, "ativa");
++    CHECK_EQ(blend(false, 9000u, 1000u), 0u, "diferença negativa não passa de zero");
++
++    // STFT espera a transição.
++    auto first_trim_ms = [&](uint8_t revs) {
++        exit_run(revs, 900, false, 0);
++        uint32_t now = 200000u;
++        fuel_lambda_delay_reset();
++        for (int i = 0; i < 4000; ++i) {
++            now += 2u;
++            const EngineCalcOut o = engine_calc_step(input_at(now, 900u, 95u, 0u));
++            if (i % 50 == 49 && fuel_update_stft_delayed(now, 9000u, 95u, 1000, 1200, 900, true, false, false,
++                                                         o.net_pw_us, 0u) != 0) {
++                return i * 2;
++            }
++        }
++        return -1;
++    };
++    const uint8_t saved_cl = closed_loop_enable;
++    const auto saved_wait = closed_loop_post_start_s;
++    closed_loop_enable = 1u;
++    closed_loop_post_start_s = 0u;
++    const int t_off = first_trim_ms(0u);
++    const int t_on = first_trim_ms(150u);        // 10 s: mais que o pós-partida
++    closed_loop_enable = saved_cl;
++    closed_loop_post_start_s = saved_wait;
++    CHECK_TRUE(t_off >= 0, "sem transição o STFT corrige");
++    CHECK_TRUE(t_on < 0 || t_on >= 7999, "com transição o STFT espera");
++    oem_cal_reset();
++    tables_restore();
++    reset_all();
++}
+ 
+ void test_engine_calc_repeat_prime(void) {
+     section("engine_calc: a delivered prime or cranking fuel counts as an attempt (repeat prime)");
+--- a/tools/openems_dash/protocol.py
++++ b/tools/openems_dash/protocol.py
+@@ -770,6 +770,7 @@
+     ("vvt_fault_ms",                444, 1, "H", 1.0),   # ms (0 = 2000)
+     ("repeat_prime_pct",            446, 1, "B", 1.0),   # % of the prime fuel on a retry; 0 = off
+     ("repeat_prime_window_s",       447, 1, "B", 1.0),   # s after an aborted start; 0 = off
++    ("crank_exit_blend_revs",       448, 1, "B", 1.0),   # revs to blend crank fuel into running fuel; 0 = off
+ ]
+ 
+ FIELD_PAGES = {0: PAGE0_FIELDS, 5: PAGE5_FIELDS, 6: PAGE6_FIELDS, 7: PAGE7_FIELDS}
+@@ -804,6 +805,7 @@
+     (0, "restart_window_s"): (0, 7200),
+     (0, "repeat_prime_pct"): (0, 100),
+     (0, "repeat_prime_window_s"): (0, 254),
++    (0, "crank_exit_blend_revs"): (0, 254),
+     (0, "hot_restart_min_clt_x10"): (0.0, 150.0),
+     (0, "knock_mode"): (0, 1),
+     (0, "knock_event_threshold"): (0, 16),
+--- a/tools/ts/openems.ini
++++ b/tools/ts/openems.ini
+@@ -227,6 +227,7 @@
+       dtcOverspeedMargin  = scalar, U16, 362, "RPM",    1.0, 0, 0, 3000, 0
+       repeatPrimePct      = scalar, U08, 446, "%",      1.0, 0, 0, 100, 0
+       repeatPrimeWindowS  = scalar, U08, 447, "s",      1.0, 0, 0, 254, 0
++      crankExitBlendRevs  = scalar, U08, 448, "rev",    1.0, 0, 0, 254, 0
+       crankExtEnable      = bits,   U08, 364, [0:1], "Off", "Decay by revs", "Hot restart", "Both"
+       restartWindowS      = scalar, U16, 366, "s",      1.0, 0, 0, 7200, 0
+       hotRestartMinClt    = scalar, S16, 368, "C",      0.1, 0, 0, 150, 1
+@@ -569,6 +570,7 @@
+       field = "Crank fuel extensions",   crankExtEnable
+       field = "Retry prime fuel (0 = off)", repeatPrimePct
+       field = "Retry within (0 = off)",     repeatPrimeWindowS
++      field = "Crank to run blend (0 = off)", crankExitBlendRevs
+       field = "Hot restart: stop within (0 = CLT only)", restartWindowS
+       field = "Hot restart: CLT from (0 = 90 C)", hotRestartMinClt
+ 
