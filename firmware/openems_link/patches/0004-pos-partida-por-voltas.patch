@@ -1,0 +1,286 @@
+--- a/docs/fueling_system.md
++++ b/docs/fueling_system.md
+@@ -68,6 +68,8 @@
+ 
+ Na saída da partida o pulso passa do de partida ao de marcha de um passo para o outro. Com `oem_crank_exit_blend_revs` (page0[448]) a diferença entre os dois é somada ao pulso de marcha e levada a zero nesse número de voltas; MAP e pedal continuam valendo, qualquer corte de combustível encerra a transição e STFT/LTFT esperam. Desligado por padrão (0 ou 0xFF). Sem calibração: pede motor.
+ 
++O enriquecimento pós-partida decai por tempo. Com `oem_afterstart_ref_rpm_div10` (page0[449], rpm ÷ 10) ele decai por voltas: a duração da tabela vira o número de voltas que daria nessa rotação, com teto de 4 vezes o tempo da tabela, e termina se o motor parar. Desligado por padrão (0 ou 0xFF). Sem calibração: pede motor.
++
+ ## Autoridade do LTFT
+ 
+ O LTFT multiplicativo é limitado a ±25 % em RAM, mesmo que `ltft_mult_clamp_pct_x10` peça mais: a NVM guarda cada célula em int8 de 1 %, limitado a ±25. O LTFT aditivo vai até ±6350 µs (int8 de 50 µs).
+--- a/src/engine/oem_cal.cpp
++++ b/src/engine/oem_cal.cpp
+@@ -17,6 +17,7 @@
+ uint8_t  oem_repeat_prime_pct = 0u;
+ uint8_t  oem_repeat_prime_window_s = 0u;
+ uint8_t  oem_crank_exit_blend_revs = 0u;
++uint8_t  oem_afterstart_ref_rpm_div10 = 0u;
+ int16_t  oem_hot_restart_min_clt_x10 = 0;
+ uint16_t oem_crank_decay_rev_axis[kOemCrankCurvePts] = {};
+ uint16_t oem_crank_decay_q8[kOemCrankCurvePts] = {};
+@@ -200,6 +201,10 @@
+     return oem_crank_exit_blend_revs >= 1u && oem_crank_exit_blend_revs <= 254u;
+ }
+ 
++bool oem_afterstart_by_revs_enabled() noexcept {
++    return oem_afterstart_ref_rpm_div10 >= 1u && oem_afterstart_ref_rpm_div10 <= 254u;
++}
++
+ int16_t oem_hot_restart_min_clt() noexcept {
+     return (oem_hot_restart_min_clt_x10 == 0) ? kHotRestartMinCltDefaultX10 : oem_hot_restart_min_clt_x10;
+ }
+@@ -347,6 +352,7 @@
+     oem_repeat_prime_pct = p[90];
+     oem_repeat_prime_window_s = p[91];
+     oem_crank_exit_blend_revs = p[92];
++    oem_afterstart_ref_rpm_div10 = p[93];
+     // Só com o VVT ativo o came pode andar mais que ±3 dentes entre bordas; desligado = como antes.
+     ems::drv::ckp_set_cmp_tooth_tol(oem_vvt_active()
+         ? ((oem_vvt_cmp_tol_teeth == 0u) ? 8u : oem_vvt_cmp_tol_teeth) : 0u);
+@@ -402,6 +408,7 @@
+     p[90] = oem_repeat_prime_pct;
+     p[91] = oem_repeat_prime_window_s;
+     p[92] = oem_crank_exit_blend_revs;
++    p[93] = oem_afterstart_ref_rpm_div10;
+ }
+ 
+ void oem_cal_reset() noexcept {
+@@ -415,6 +422,7 @@
+     oem_repeat_prime_pct = 0u;
+     oem_repeat_prime_window_s = 0u;
+     oem_crank_exit_blend_revs = 0u;
++    oem_afterstart_ref_rpm_div10 = 0u;
+     oem_hot_restart_min_clt_x10 = 0;
+     for (uint8_t i = 0u; i < kOemCrankCurvePts; ++i) {
+         oem_crank_decay_rev_axis[i] = 0u;
+--- a/src/engine/oem_cal.h
++++ b/src/engine/oem_cal.h
+@@ -100,6 +100,12 @@
+ extern uint8_t oem_crank_exit_blend_revs;
+ bool oem_crank_exit_blend_enabled() noexcept;
+ 
++// ── Pós-partida por voltas ───────────────────────────────────────────────────
++// Rotação de referência, ÷10: a duração da tabela (ms) vira o número de voltas que ela daria nessa rotação.
++// page0[449]. Desligado com 0 ou 0xFF (padrão): por tempo.
++extern uint8_t oem_afterstart_ref_rpm_div10;
++bool oem_afterstart_by_revs_enabled() noexcept;
++
+ int16_t  oem_hot_restart_min_clt() noexcept;
+ // Fatores ×256 (256 = neutro, inclusive com a curva desligada ou neutra).
+ uint16_t oem_crank_decay_factor_q8(uint32_t revs_x1000) noexcept;
+--- a/src/engine/quick_crank.cpp
++++ b/src/engine/quick_crank.cpp
+@@ -53,6 +53,12 @@
+ volatile bool g_afterstart_active = false;
+ uint32_t g_afterstart_start_ms = 0u;
+ uint32_t g_afterstart_duration_ms = 0u;
++// Pós-partida por voltas (oem_afterstart_ref_rpm_div10): total 0 = por tempo.
++uint32_t g_afterstart_total_x1000 = 0u;
++uint32_t g_afterstart_revs_x1000 = 0u;
++uint32_t g_afterstart_last_ms = 0u;
++// Teto de tempo do modo por voltas, em múltiplos da duração da tabela.
++constexpr uint32_t kAfterstartMaxTimeFactor = 4u;
+ 
+ // Item 5 (OEM): voltas desde o início do crank (×1000, integradas a cada passo) e a
+ // condição de partida a quente, fixada na entrada do crank.
+@@ -166,20 +172,35 @@
+     return max_pw;
+ }
+ 
+-uint16_t afterstart_mult_x256(uint32_t now_ms, int16_t clt_x10) noexcept {
++uint16_t afterstart_mult_x256(uint32_t now_ms, uint32_t rpm_x10, int16_t clt_x10) noexcept {
+     if (g_afterstart_duration_ms == 0u) {
+         return 256u;
+     }
+     const uint32_t elapsed = now_ms - g_afterstart_start_ms;
+-    if (elapsed >= g_afterstart_duration_ms) {
++    // Fração decorrida = done/total, em ms ou em voltas×1000.
++    uint32_t done = elapsed;
++    uint32_t total = g_afterstart_duration_ms;
++    if (g_afterstart_total_x1000 != 0u) {
++        // voltas×1000 = rpm_x10 × dt_ms / 600
++        g_afterstart_revs_x1000 += static_cast<uint32_t>(
++            (static_cast<uint64_t>(rpm_x10) * (now_ms - g_afterstart_last_ms)) / 600u);
++        g_afterstart_last_ms = now_ms;
++        done = g_afterstart_revs_x1000;
++        total = g_afterstart_total_x1000;
++        if (rpm_x10 == 0u || elapsed >= g_afterstart_duration_ms * kAfterstartMaxTimeFactor) {
++            done = total;   // motor parado: as voltas não andariam mais
++        }
++    }
++    if (done >= total) {
++        g_afterstart_duration_ms = 0u;   // encerrado: não volta
+         return 256u;
+     }
+     const uint16_t start = interp_u16(
+         kAfterstartMultStart,
+         static_cast<uint8_t>(sizeof(kAfterstartMultStart) / sizeof(kAfterstartMultStart[0])),
+         clt_x10);
+-    const uint32_t decay = static_cast<uint32_t>(start - 256u) * elapsed;
+-    const uint32_t mult = static_cast<uint32_t>(start) - (decay / g_afterstart_duration_ms);
++    const uint32_t mult = static_cast<uint32_t>(start) -
++                          static_cast<uint32_t>((static_cast<uint64_t>(start - 256u) * done) / total);
+     return static_cast<uint16_t>(ems::engine::clamp_u32(mult, 256u, 512u));
+ }
+ 
+@@ -431,8 +452,14 @@
+                 kAfterstartDurationMs,
+                 static_cast<uint8_t>(sizeof(kAfterstartDurationMs) / sizeof(kAfterstartDurationMs[0])),
+                 clt_x10);
++            // voltas×1000 = ms × rpm de referência / 60: na rotação de referência dura o mesmo que a tabela.
++            g_afterstart_total_x1000 = oem_afterstart_by_revs_enabled()
++                ? (g_afterstart_duration_ms * oem_afterstart_ref_rpm_div10) / 6u
++                : 0u;
++            g_afterstart_revs_x1000 = 0u;
++            g_afterstart_last_ms = now_ms;
+         }
+-        const uint16_t as_mult = afterstart_mult_x256(now_ms, clt_x10);
++        const uint16_t as_mult = afterstart_mult_x256(now_ms, rpm_x10, clt_x10);
+         out.afterstart_active = (as_mult > 256u);
+         out.fuel_mult_x256 = as_mult;
+     }
+--- a/test/run_all.cpp
++++ b/test/run_all.cpp
+@@ -211,6 +211,7 @@
+     test_dtc_oem_page0();
+     test_dtc_protocol();
+     test_oem_crank_defaults_unchanged();
++    test_oem_afterstart_by_revs();
+     test_oem_crank_decay_by_revs();
+     test_oem_hot_restart();
+     test_oem_repeat_prime();
+--- a/test/suite_registry.h
++++ b/test/suite_registry.h
+@@ -156,6 +156,7 @@
+ void test_dtc_oem_page0(void);
+ void test_dtc_protocol(void);
+ void test_oem_crank_defaults_unchanged(void);
++void test_oem_afterstart_by_revs(void);
+ void test_oem_crank_decay_by_revs(void);
+ void test_oem_hot_restart(void);
+ void test_oem_repeat_prime(void);
+--- a/test/test_oem.cpp
++++ b/test/test_oem.cpp
+@@ -1,5 +1,7 @@
+ // Estratégias OEM (MS42 / IAW 4SF) do plano de 2026-11-30, exceto DTC (test_dtc.cpp).
+ // Item 5: combustível de partida por voltas e partida a quente.
++#include <cstdlib>
++#include <vector>
+ #include "test/harness.h"
+ 
+ #include <cstdint>
+@@ -157,6 +159,77 @@
+     oem_cal_reset();
+     quick_crank_reset();
+ }
++
++namespace {
++// Parte, pega a `rpm_x10` e devolve o multiplicador pós-partida a cada 2 ms.
++std::vector<uint16_t> afterstart_trace(uint8_t ref, uint32_t rpm_x10, int steps) {
++    oem_cal_reset();
++    oem_afterstart_ref_rpm_div10 = ref;
++    quick_crank_reset();
++    uint32_t now = 1000u;
++    crank_for(now, 2500u, 200, 500u);
++    std::vector<uint16_t> out;
++    for (int i = 0; i < steps; ++i) {
++        out.push_back(quick_crank_update(now, rpm_x10, true, 200, 10).fuel_mult_x256);
++        now += 2u;
++    }
++    return out;
++}
++int ase_steps(const std::vector<uint16_t>& t) {
++    int n = 0;
++    while (n < static_cast<int>(t.size()) && t[static_cast<size_t>(n)] > 256u) { ++n; }
++    return n;
++}
++}  // namespace
++
++void test_oem_afterstart_by_revs(void) {
++    section("OEM: pós-partida por voltas");
++    const std::vector<uint16_t> time = afterstart_trace(0u, 9000u, 4000);
++    const int n = ase_steps(time);
++    CHECK_TRUE(n > 700 && n < 900, "tabela a 20 °C: ~1,7 s");
++    CHECK_TRUE(afterstart_trace(0u, 18000u, 4000) == time, "desligado: a rotação não importa");
++    CHECK_TRUE(afterstart_trace(255u, 9000u, 4000) == time, "0xFF = desligado");
++
++    const std::vector<uint16_t> ref = afterstart_trace(90u, 9000u, 4000);   // 900 rpm de referência
++    bool close = true;
++    for (size_t i = 0u; i < ref.size(); ++i) {
++        if (std::abs(static_cast<int>(ref[i]) - static_cast<int>(time[i])) > 1) { close = false; }
++    }
++    CHECK_TRUE(close, "na rotação de referência: igual ao tempo");
++    CHECK_TRUE(std::abs(ase_steps(afterstart_trace(90u, 18000u, 4000)) - n / 2) <= 3, "ao dobro: metade do tempo");
++    CHECK_TRUE(std::abs(ase_steps(afterstart_trace(180u, 9000u, 4000)) - 2 * n) <= 4, "o dobro das voltas");
++    // Pega a 900 rpm e cai para 500 (entre os limiares, sem voltar à partida): as voltas andam devagar.
++    (void)afterstart_trace(254u, 9000u, 1);
++    uint32_t slow = 1000u + 500u + 2u + 2u;
++    int capped = 1;
++    while (capped < 6000 && quick_crank_update(slow, 5000u, true, 200, 10).fuel_mult_x256 > 256u) {
++        slow += 2u;
++        ++capped;
++    }
++    CHECK_TRUE(std::abs(capped - 3400) <= 3, "teto: 4 x o tempo da tabela");
++
++    // Parada no meio: encerra e não volta quando o giro reaparece.
++    (void)afterstart_trace(90u, 9000u, 100);
++    uint32_t now = 1000u + 500u + 2u + 200u;
++    CHECK_EQ(quick_crank_update(now, 0u, true, 200, 10).fuel_mult_x256, 256u, "parado: encerrado");
++    CHECK_FALSE(is_afterstart(), "malha e taper liberados");
++    CHECK_EQ(quick_crank_update(now + 2u, 9000u, true, 200, 10).fuel_mult_x256, 256u, "não volta");
++
++    // Calibração: page0[449] ida e volta.
++    oem_cal_reset();
++    uint8_t page0[kOemPage0End] = {};
++    page0[448] = 7u;
++    page0[449] = 90u;
++    oem_apply_page0(page0, sizeof(page0));
++    CHECK_EQ(oem_crank_exit_blend_revs, 7u, "page0[448]");
++    CHECK_EQ(oem_afterstart_ref_rpm_div10, 90u, "page0[449]");
++    uint8_t back[kOemPage0End] = {};
++    oem_serialize_to_page0(back, sizeof(back));
++    CHECK_EQ(back[448], 7u, "exporta 448");
++    CHECK_EQ(back[449], 90u, "exporta 449");
++    oem_cal_reset();
++    quick_crank_reset();
++}
+ 
+ void test_oem_crank_defaults_unchanged(void) {
+     section("OEM item 5: com o bloco zerado o multiplicador de partida é o de antes");
+--- a/tools/openems_dash/protocol.py
++++ b/tools/openems_dash/protocol.py
+@@ -771,6 +771,7 @@
+     ("repeat_prime_pct",            446, 1, "B", 1.0),   # % of the prime fuel on a retry; 0 = off
+     ("repeat_prime_window_s",       447, 1, "B", 1.0),   # s after an aborted start; 0 = off
+     ("crank_exit_blend_revs",       448, 1, "B", 1.0),   # revs to blend crank fuel into running fuel; 0 = off
++    ("afterstart_ref_rpm",          449, 1, "B", 10.0),  # reference rpm: afterstart lasts revs; 0 = by time
+ ]
+ 
+ FIELD_PAGES = {0: PAGE0_FIELDS, 5: PAGE5_FIELDS, 6: PAGE6_FIELDS, 7: PAGE7_FIELDS}
+@@ -806,6 +807,7 @@
+     (0, "repeat_prime_pct"): (0, 100),
+     (0, "repeat_prime_window_s"): (0, 254),
+     (0, "crank_exit_blend_revs"): (0, 254),
++    (0, "afterstart_ref_rpm"): (0, 2540),
+     (0, "hot_restart_min_clt_x10"): (0.0, 150.0),
+     (0, "knock_mode"): (0, 1),
+     (0, "knock_event_threshold"): (0, 16),
+--- a/tools/ts/openems.ini
++++ b/tools/ts/openems.ini
+@@ -228,6 +228,7 @@
+       repeatPrimePct      = scalar, U08, 446, "%",      1.0, 0, 0, 100, 0
+       repeatPrimeWindowS  = scalar, U08, 447, "s",      1.0, 0, 0, 254, 0
+       crankExitBlendRevs  = scalar, U08, 448, "rev",    1.0, 0, 0, 254, 0
++      afterstartRefRpm    = scalar, U08, 449, "RPM",    10.0, 0, 0, 2540, 0
+       crankExtEnable      = bits,   U08, 364, [0:1], "Off", "Decay by revs", "Hot restart", "Both"
+       restartWindowS      = scalar, U16, 366, "s",      1.0, 0, 0, 7200, 0
+       hotRestartMinClt    = scalar, S16, 368, "C",      0.1, 0, 0, 150, 1
+@@ -571,6 +572,7 @@
+       field = "Retry prime fuel (0 = off)", repeatPrimePct
+       field = "Retry within (0 = off)",     repeatPrimeWindowS
+       field = "Crank to run blend (0 = off)", crankExitBlendRevs
++      field = "Afterstart by revs at (0 = by time)", afterstartRefRpm
+       field = "Hot restart: stop within (0 = CLT only)", restartWindowS
+       field = "Hot restart: CLT from (0 = 90 C)", hotRestartMinClt
+ 

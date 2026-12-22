@@ -10,5 +10,7 @@ suíte de host do próprio OpenEMS. O repositório original do OpenEMS não é a
   90 °C com o motor girando) em vez de 90 °C fixo (M14). Sempre ativo; só age em falha.
 - `0003-transicao-partida-marcha.patch`: na saída da partida, a diferença entre o pulso de partida e o de marcha vai a zero
   em N voltas (M2). Desligado por padrão (page0[448]).
+- `0004-pos-partida-por-voltas.patch`: o enriquecimento pós-partida decai por voltas em vez de tempo (M3, em parte).
+  Desligado por padrão (page0[449]).
 
 Formato: `diff -u` com caminhos `a/` e `b/` (`patch -p1 -F0`).
