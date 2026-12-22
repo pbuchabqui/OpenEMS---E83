@@ -301,7 +301,7 @@ struct crank_config_t crank_config = {
   MSEC2TCR1(10),                   /* blank_time: 10 ms ignorando bordas apos a partida */
   5,                               /* blank_teeth */
   UFRACT24(0.6),                   /* gap_ratio: teste ABA, falha se 0,6 * T_falha > T_dente */
-  UFRACT24(0.25),                  /* win_ratio_normal: escolhida no modelo (A5) */
+  UFRACT24(0.3),                   /* win_ratio_normal: escolhida no modelo (A5) */
   UFRACT24(0.9),                   /* win_ratio_across_gap */
   UFRACT24(0.4),                   /* win_ratio_after_gap */
   UFRACT24(0.5),                   /* win_ratio_after_timeout */
