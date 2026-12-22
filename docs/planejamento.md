@@ -24,6 +24,7 @@ Este arquivo só aponta para ele e lista o estado. Não copie decisões para cá
 - Matriz de continuidade: CKP → eTPUA[0], KNOCK em eTPUA[26..31], pads de FUEL/SPARK.
 - Frequência do cristal (`E83_XTAL_HZ`) e grade de velocidade do chip.
 - Teste de censura/JTAG antes de qualquer gravação; backup completo, com o *shadow block*.
+- Antes da primeira gravação, ler a seção 1 de [errata_mpc5565.md](errata_mpc5565.md) (BAM, energização, clock mínimo da Flash).
 
 ## Próximo no firmware
 
