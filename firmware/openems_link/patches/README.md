@@ -1,0 +1,7 @@
+# Patches sobre o OpenEMS
+
+Mudanças no motor OpenEMS usadas só pela E83. O `link_openems.sh` aplica os `*.patch` deste diretório, em ordem de
+nome, sobre o `git archive` do commit fixo (`../OPENEMS_COMMIT`), falha se algum não aplicar e, havendo patch, roda a
+suíte de host do próprio OpenEMS. O repositório original do OpenEMS não é alterado.
+
+Formato: `diff -u` com caminhos `a/` e `b/` (`patch -p1 -F0`).

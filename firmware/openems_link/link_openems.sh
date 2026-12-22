@@ -33,6 +33,24 @@ bad() { echo "link-openems: FALHA: $*"; fail=1; }
 
 git -C "$OPENEMS_DIR" archive "$COMMIT" | tar -x -C "$OUT/oe" || { echo "link-openems: git archive falhou"; exit 1; }
 OE="$OUT/oe"
+# Mudancas no motor OpenEMS ficam como patches versionados aqui, aplicados sobre o commit fixo, em ordem de nome. O
+# repo original nao e tocado. patch -F0 (sem fuzz) e nao git apply, que dentro de um repo pode ignorar arquivos.
+n_patches=0
+for p in "$HERE"/patches/*.patch; do
+    [ -e "$p" ] || break
+    patch -d "$OE" -p1 -F0 -N --batch --no-backup-if-mismatch < "$p" > "$OUT/patch.log" 2>&1 \
+        || { cat "$OUT/patch.log"; echo "link-openems: FALHA: patch $(basename "$p") nao aplica em $COMMIT"; exit 1; }
+    echo "link-openems: patch aplicado: $(basename "$p")"
+    n_patches=$((n_patches + 1))
+done
+# Com o motor alterado, roda a suite de host do proprio OpenEMS sobre a arvore com os patches.
+if [ "$n_patches" -gt 0 ]; then
+    if make -C "$OE" --no-print-directory BUILD_DIR="$OUT/oe-host" host-test > "$OUT/oe-host.log" 2>&1; then
+        echo "link-openems: suite do OpenEMS com patches: $(grep '^Results:' "$OUT/oe-host.log")"
+    else
+        grep -m10 -E 'FAIL|error' "$OUT/oe-host.log"; bad "suite de host do OpenEMS falhou (log em $OUT/oe-host.log)"
+    fi
+fi
 # Listas de fontes do Makefile do proprio commit (como o mpc5674_check.sh), sem o backend TIM5.
 SYNC_SRCS="src/engine/ecu_sched.cpp src/drv/ckp.cpp"
 all=$(make -C "$OE" --no-print-directory -s --eval='pp: ; @echo $(ENGINE_SRC) $(DRV_SRC) $(APP_SRC)' pp 2>/dev/null \
