@@ -267,7 +267,7 @@ Não vale para a E83, mas vale para o OpenEMS no STM32: a falha não tem limite 
 | M15 | **Nova.** Modo de emergência pelo came com o virabrequim em falha | §10A | Baixa |
 | M16 | **Nova.** O corte por pedal no fundo só vale depois de o laço ver rpm; o prime pode sair antes, com o pedal no fundo | §1 | Média |
 | M17 | ~~LTFT e X-τ aprendiam com a CLT em falha~~. **Feito por patch (0005):** LTFT, LEARN e X-τ bloqueados; o STFT segue e é zerado quando o sensor volta. Limite: os DTCs de mistura pobre/rica ainda podem aparecer como consequência do sensor | §5, §10B | Feita |
-| M18 | **Nova.** IAT em falha vira 25 °C fixo, que entra na densidade do ar, e LTFT/X-τ continuam aprendendo | §5, §10B | Baixa |
+| M18 | **Nova.** LTFT, LEARN e X-τ continuam aprendendo com outros sensores do cálculo de combustível em falha. MAP: a pressão passa a vir de um modelo não calibrado por borboleta e rpm (`engine/map_estimator.cpp`), que escolhe a célula e o pulso. IAT: 25 °C fixo na densidade do ar | §5, §10B | Média |
 
 **Onde o OpenEMS é igual ou melhor:**
 - tempo morto, ΔP e pulso pequeno;
