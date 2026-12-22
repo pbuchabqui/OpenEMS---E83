@@ -235,6 +235,42 @@ constexpr CamResult decode_cam_log(const uint32_t* log, uint32_t count, bool fal
     return {CamDecode::kSync, wrap(next, kCycleTicks)};
 }
 
+// ---- conferencia da fase do came em FULL_SYNC -------------------------------------------------------------------
+// A fase e decidida uma vez, em PRE_FULL_SYNC. Se a borda usada ali era espuria, tudo fica 360 graus trocado.
+// Em FULL_SYNC cada borda ativa tem de cair na volta de referencia. A fase e dada como errada depois de
+// kPhaseBadLimit bordas na outra volta, em ciclos seguidos e na mesma posicao, sem borda certa no meio. Came
+// ausente nao conta; borda a menos de 12 graus da falha nao decide (VVT ou jitter podem leva-la para o outro
+// lado). [BANCADA] posicao real do came em relacao a falha: se ficar toda dentro dessa margem, nao ha conferencia.
+inline constexpr int32_t kPhaseMarginTicks = 200;   // 12 graus
+inline constexpr uint8_t kPhaseBadLimit = 3u;
+enum class EdgeHalf : uint8_t { kGood, kBad, kAmbiguous };
+// pos = posicao no ciclo (tcr2_in_cycle); tooth0_tcr2 e ref_half sao os do set_sync.
+constexpr EdgeHalf phase_edge_half(int32_t pos, int32_t tooth0_tcr2, uint8_t ref_half) noexcept {
+    const int32_t rel = wrap(pos - tooth0_tcr2, kCycleTicks);
+    const int32_t in_rev = rel % kRevTicks;
+    if (in_rev < kPhaseMarginTicks || in_rev > kRevTicks - kPhaseMarginTicks) { return EdgeHalf::kAmbiguous; }
+    return (rel < kRevTicks) == (ref_half == 0u) ? EdgeHalf::kGood : EdgeHalf::kBad;
+}
+struct PhaseCheck {
+    uint32_t last_bad;   // TCR2 (24 bits) da ultima borda errada contada
+    uint8_t bad;         // bordas erradas seguidas
+};
+// Conta uma borda ativa; true = fase errada confirmada. tcr2 = valor cru do log.
+constexpr bool phase_check_edge(PhaseCheck& s, EdgeHalf h, uint32_t tcr2) noexcept {
+    if (h == EdgeHalf::kAmbiguous) { return false; }
+    if (h == EdgeHalf::kGood) { s.bad = 0u; return false; }
+    if (s.bad != 0u) {
+        const int32_t d = static_cast<int32_t>((tcr2 - s.last_bad) & 0xFFFFFFu);
+        if (d < kRevTicks) { return false; }  // mesmo ciclo, ou a mesma borda lida duas vezes
+        const bool next_cycle = d >= kCycleTicks - kPhaseMarginTicks && d <= kCycleTicks + kPhaseMarginTicks;
+        s.bad = next_cycle ? static_cast<uint8_t>(s.bad + 1u) : 1u;
+    } else {
+        s.bad = 1u;
+    }
+    s.last_bad = tcr2;
+    return s.bad >= kPhaseBadLimit;
+}
+
 // ---- prime (primeira injecao no estilo da MS42) ----------------------------------------------------------------
 // Funktionsrahmen da MS42 (cap. 2, 2.2.1.1.1): a primeira injecao sai no evento de sincronismo do virabrequim,
 // em grupo, e o nivel do came naquele instante escolhe o grupo. Aqui: depois da falha (CRANK fora de SEEK), o

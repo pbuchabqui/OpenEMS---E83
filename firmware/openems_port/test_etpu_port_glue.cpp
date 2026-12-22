@@ -597,6 +597,132 @@ int main() {
     fake::isr();
     EXPECT_EQ(fake::set_sync_calls, before + 1);
 
+    // ---- conferencia da fase do came em FULL_SYNC (A4) -----------------------------------------------------------
+    // tooth0 = 10600 ticks no ciclo. Referencia 0: volta certa = [10600, 4600), errada = [4600, 10600).
+    {
+        constexpr uint32_t R = port::kCamLogRising;
+        constexpr uint32_t kGood = 1000u, kBad = 7000u, kNearGap = 4550u + 100u;
+        uint32_t t = 0u;                    // inicio do ciclo corrente, multiplo de 12000
+        uint8_t counter = 100u;
+        auto resync = [&](bool falling, uint8_t ref) {
+            fake::crank.eng_pos = FS_ETPU_ENG_POS_SEEK;
+            (void)ems::drv::ckp_snapshot();
+            ems::hal::tim5_ic_set_capture_polarity(true, falling);
+            ems::drv::ckp_set_cmp_ref_half(ref);
+            fake::crank.eng_pos = FS_ETPU_ENG_POS_PRE_FULL_SYNC;
+            fake::crank.counter_cycle = 1u;
+            fake::cam_log[0] = (falling ? 0u : R) | kGood;
+            fake::cam = {1u, 0u, 0u};
+            fake::isr();
+            fake::crank.eng_pos = FS_ETPU_ENG_POS_FULL_SYNC;
+            counter = 100u;
+            fake::crank.counter_cycle = counter;
+            (void)ems::drv::ckp_snapshot();
+        };
+        // Um ciclo: vira o contador, poe as bordas no log e le duas vezes.
+        auto cycle = [&](std::initializer_list<uint32_t> edges, uint32_t item_bits = port::kCamLogRising) {
+            t += 12000u;
+            uint8_t n = 0u;
+            for (uint32_t e : edges) { fake::cam_log[n++] = item_bits | ((t + e) & 0xFFFFFFu); }
+            fake::cam = {n, 0u, 0u};
+            counter = 2u;
+            fake::crank.counter_cycle = counter;
+            (void)ems::drv::ckp_snapshot();
+            fake::crank.counter_cycle = 60u;
+            return ems::drv::ckp_snapshot();
+        };
+        auto full = [](const ems::drv::CkpSnapshot& x) { return x.state == SyncState::FULL_SYNC; };
+
+        resync(false, 0u);
+        const uint32_t lost0 = ems::drv::ckp_get_cam_lost_count();
+        // Antes da 1a virada de ciclo nada e conferido.
+        fake::cam_log[0] = R | kBad;
+        fake::cam_log[1] = R | (kBad + 12000u);
+        fake::cam_log[2] = R | (kBad + 24000u);
+        fake::cam_log[3] = R | (kBad + 36000u);
+        fake::cam = {4u, 0u, 0u};
+        EXPECT_EQ(full(ems::drv::ckp_snapshot()), true);
+        for (int i = 0; i < 6; ++i) { EXPECT_EQ(full(cycle({kGood})), true); }
+        // Um e dois ciclos ruins, depois um bom: nada.
+        EXPECT_EQ(full(cycle({kBad})), true);
+        EXPECT_EQ(full(cycle({kBad})), true);
+        EXPECT_EQ(full(cycle({kGood})), true);
+        // Ruido junto com a borda certa, todo ciclo, antes ou depois dela.
+        for (int i = 0; i < 5; ++i) { EXPECT_EQ(full(cycle({kGood, kBad})), true); }
+        for (int i = 0; i < 5; ++i) { EXPECT_EQ(full(cycle({kBad, kBad + 50u, kGood})), true); }
+        // Came ausente e borda perto da falha nao decidem.
+        for (int i = 0; i < 5; ++i) { EXPECT_EQ(full(cycle({})), true); }
+        for (int i = 0; i < 5; ++i) { EXPECT_EQ(full(cycle({kNearGap})), true); }
+        // Borda errada em posicoes diferentes a cada ciclo (ruido): nao confirma.
+        for (int i = 0; i < 6; ++i) { EXPECT_EQ(full(cycle({(i & 1) != 0 ? 7000u : 9000u})), true); }
+        EXPECT_EQ(full(cycle({kGood})), true);
+        // Mudar referencia e polaridade em marcha so vale no proximo sincronismo.
+        ems::drv::ckp_set_cmp_ref_half(1u);
+        ems::hal::tim5_ic_set_capture_polarity(true, true);
+        for (int i = 0; i < 4; ++i) { EXPECT_EQ(full(cycle({kGood})), true); }
+        for (int i = 0; i < 4; ++i) { EXPECT_EQ(full(cycle({kBad}, 0u)), true); }   // descidas nao contam
+        EXPECT_EQ(ems::drv::ckp_get_cam_lost_count(), lost0);
+        // Fase errada de verdade: corta no 3o ciclo.
+        ems::hal::tim5_ic_set_capture_polarity(true, false);
+        ems::drv::ckp_set_cmp_ref_half(0u);
+        commit(120, 62500u, 156250u);
+        EXPECT_EQ(fake::fuel_last[0].generation_disable, FS_ETPU_FUEL_GENERATION_ALLOWED);
+        EXPECT_EQ(full(cycle({kBad})), true);
+        EXPECT_EQ(full(cycle({kBad})), true);
+        ems::drv::CkpSnapshot x = cycle({kBad});
+        EXPECT_EQ(static_cast<int>(x.state), static_cast<int>(SyncState::LOSS_OF_SYNC));
+        EXPECT_EQ(x.cmp_confirms, 0u);
+        EXPECT_EQ(ecu_sched_is_sequential(), 0u);
+        EXPECT_EQ(ems::drv::ckp_get_cam_lost_count(), lost0 + 1u);
+        commit(120, 62500u, 156250u);
+        EXPECT_EQ(fake::fuel_last[0].generation_disable, FS_ETPU_FUEL_GENERATION_DISABLED);
+        EXPECT_EQ(fake::spark_gen_last[0], FS_ETPU_SPARK_GENERATION_DISABLED);
+        EXPECT_EQ(full(cycle({kGood})), false);   // travado ate o stall
+        // Stall e sincronismo novo: volta a valer.
+        resync(false, 0u);
+        EXPECT_EQ(full(ems::drv::ckp_snapshot()), true);
+        commit(120, 62500u, 156250u);
+        EXPECT_EQ(fake::fuel_last[0].generation_disable, FS_ETPU_FUEL_GENERATION_ALLOWED);
+        EXPECT_EQ(fake::spark_gen_last[0], FS_ETPU_SPARK_GENERATION_ALLOWED);
+        // Referencia 1: a volta certa e a outra (o set_sync poe tooth0 + 0, a borda de kBad passa a ser a boa).
+        resync(false, 1u);
+        for (int i = 0; i < 4; ++i) { EXPECT_EQ(full(cycle({kBad})), true); }
+        cycle({kGood});
+        cycle({kGood});
+        EXPECT_EQ(full(cycle({kGood})), false);
+        // Polaridade de descida: conferem as descidas, as subidas nao contam.
+        resync(true, 0u);
+        cycle({kGood}, 0u);
+        for (int i = 0; i < 4; ++i) { EXPECT_EQ(full(cycle({kBad})), true); }
+        cycle({kBad}, 0u);
+        cycle({kBad}, 0u);
+        EXPECT_EQ(full(cycle({kBad}, 0u)), false);
+        // Fase errada com ruido no mesmo ciclo, depois da borda: ainda detecta no 3o ciclo.
+        resync(false, 0u);
+        cycle({kGood});
+        cycle({kBad, kBad + 50u});
+        cycle({kBad, kBad + 50u});
+        EXPECT_EQ(full(cycle({kBad, kBad + 50u})), false);
+        // Fase errada com cada borda lida duas vezes (o contador volta antes do reset do log).
+        resync(false, 0u);
+        cycle({kGood});
+        for (int i = 0; i < 3; ++i) {
+            cycle({kBad});
+            fake::crank.counter_cycle = 1u;
+            (void)ems::drv::ckp_snapshot();
+        }
+        EXPECT_EQ(full(ems::drv::ckp_snapshot()), false);
+        // Deteccao atravessando o estouro do TCR2.
+        resync(false, 0u);
+        t = 1397u * 12000u;
+        fake::cycle_start = t;
+        cycle({kGood});
+        cycle({kBad});
+        cycle({kBad});
+        EXPECT_EQ(full(cycle({kBad})), false);
+        fake::cycle_start = 0u;
+    }
+
     std::printf("test_etpu_port_glue: %d PASS, %d FAIL\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

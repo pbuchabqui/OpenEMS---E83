@@ -144,6 +144,13 @@ uint8_t s_cmp_ref_half = ems::engine::cfg::kCmpRefHalf;
 uint8_t s_cmp_tooth_tol = 3u;
 uint32_t s_cmp_glitch_count = 0u;
 uint32_t s_cam_lost_count = 0u;
+// Conferencia da fase em FULL_SYNC (etpu_port_math.h). Referencia e polaridade sao as do ultimo set_sync: mudar
+// a calibracao com o motor girando nao vira erro de fase.
+uint8_t s_locked_ref_half = 0u;
+bool s_locked_falling = false;
+port::PhaseCheck s_phase_check = {0u, 0u};
+bool s_phase_armed = false;      // so depois da 1a virada de ciclo: o log ainda tem bordas de antes do set_sync
+bool s_phase_fault = false;      // saidas cortadas ate o CRANK sair de FULL_SYNC (stall)
 volatile uint16_t s_cam_edge_x10 = 0u;
 volatile uint32_t s_cam_edge_seq = 0u;
 volatile uint32_t s_cycle_tick = 0u;
@@ -228,13 +235,14 @@ ems::drv::CkpSnapshot make_snapshot() noexcept {
     ems::drv::CkpSnapshot s{};
     const uint8_t pos = g_crank.eng_pos_state;
     s.state = static_cast<ems::drv::SyncState>(port::sync_state_from_eng_pos(pos, s_stall_latched));
+    if (s_phase_fault) { s.state = static_cast<ems::drv::SyncState>(3u); }  // LOSS_OF_SYNC
     if (pos != kEngPosSeek) {
         // Periodo normalizado: no dente da falha o eTPU ja divide pelo numero de dentes do vao.
         s.tooth_period_ns = port::tcr1_to_ns(g_crank.last_tooth_period_norm);
         s.rpm_x10 = port::rpm_x10_from_tooth_tcr1(g_crank.last_tooth_period_norm);
         s.tooth_index = port::tooth_index_from_counter(g_crank.tooth_counter_gap);
     }
-    if (pos == kEngPosFull) {
+    if (pos == kEngPosFull && !s_phase_fault) {
         const int32_t tcr2 = cycle_pos(eTPU->TB2R_A.R);
         s.phase_A = port::phase_a_from_tcr2(tcr2, port::x10_to_tcr2(s_sync_x10));
         s.cmp_confirms = 2u;  // FULL_SYNC do eTPU so vem com o came decodificado
@@ -323,11 +331,24 @@ void refresh() noexcept {
                                                     port::x10_to_tcr2(s_sync_x10));
                 s_cam_edge_seq = s_cam_edge_seq + 1u;
             }
+            if (s_phase_armed && !s_phase_fault && rising != s_locked_falling) {
+                const uint32_t raw = item & port::kCamLogAngle;
+                const port::EdgeHalf h =
+                    port::phase_edge_half(cycle_pos(raw), port::x10_to_tcr2(s_sync_x10), s_locked_ref_half);
+                if (port::phase_check_edge(s_phase_check, h, raw)) {
+                    // Sem segundo set_sync: saltar o TCR2 360 graus com FUEL e SPARK agendados nao e seguro. Com a
+                    // fase trocada o motor nao queima; corta ate o stall e o sincronismo recomeca do zero.
+                    s_phase_fault = true;
+                    ++s_cmp_glitch_count;
+                    ++s_cam_lost_count;   // vira CMP_SIGNAL_FAULT no dtc_monitor
+                }
+            }
             ems::drv::g_diag_cmp_isr_count = ems::drv::g_diag_cmp_isr_count + 1u;
             ems::drv::g_diag_last_cmp_edge_tick = now;
         };
         if (new_cycle) {
             for (uint8_t i = s_prev_cam_idx > idx ? s_prev_cam_idx : idx; i < cnt; ++i) { take(i); }
+            s_phase_armed = true;
             for (uint8_t i = 0u; i < idx; ++i) { take(i); }
         } else {
             for (uint8_t i = s_prev_cam_idx; i < idx; ++i) { take(i); }
@@ -335,6 +356,9 @@ void refresh() noexcept {
         s_prev_cam_idx = idx;
     } else {
         s_prev_cam_idx = g_cam.log_idx <= CAM_LOG_SIZE ? g_cam.log_idx : CAM_LOG_SIZE;
+        s_phase_armed = false;
+        s_phase_fault = false;
+        s_phase_check = {0u, 0u};
     }
     s_prev_cycle_counter = g_crank.tooth_counter_cycle;
     if ((g_cam.error & FS_ETPU_CAM_ERROR_ZERO_TRANS) != 0u) {
@@ -366,6 +390,8 @@ void crank_isr() {
             port::decode_cam_log(log, n, s_cmp_falling, port::x10_to_tcr2(t0x10), s_cmp_ref_half);
         if (r.kind == port::CamDecode::kSync) {
             s_sync_x10 = t0x10;
+            s_locked_ref_half = s_cmp_ref_half;
+            s_locked_falling = s_cmp_falling;
             fs_etpu_crank_set_sync(&crank_instance, static_cast<uint24_t>(r.tcr2_adjustment));
         } else if (r.kind == port::CamDecode::kNoise) {
             ++s_cmp_glitch_count;
@@ -395,7 +421,7 @@ void crank_isr() {
     }
 }
 
-bool synced() noexcept { return g_crank.eng_pos_state == kEngPosFull; }
+bool synced() noexcept { return g_crank.eng_pos_state == kEngPosFull && !s_phase_fault; }
 
 // Reescreve FUEL e SPARK de cada cilindro so quando algo mudou. HSR ocupado (FS_ETPU_ERROR_TIMING): o valor
 // fica pendente e vai no proximo commit. So no contexto do laco.
