@@ -16,5 +16,7 @@ suíte de host do próprio OpenEMS. O repositório original do OpenEMS não é a
   zerado na volta do sensor (M17). Sempre ativo; só age em falha.
 - `0006-map-iat-em-falha-sem-aprendizado.patch`: o mesmo bloqueio para MAP e IAT em falha (M18); o STFT só é zerado quando o
   último dos três sensores volta. Sempre ativo.
+- `0007-iat-amostra-fora-de-faixa.patch`: amostra de IAT fora de faixa não entra na média; sem leitura boa publica o substituto de
+  25 °C. Sempre ativo.
 
 Formato: `diff -u` com caminhos `a/` e `b/` (`patch -p1 -F0`).

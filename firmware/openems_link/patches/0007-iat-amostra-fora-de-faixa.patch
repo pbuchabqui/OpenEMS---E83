@@ -1,0 +1,175 @@
+--- a/src/drv/sensors.cpp
++++ b/src/drv/sensors.cpp
+@@ -153,9 +153,9 @@
+ // Anéis de média ainda sem amostra: a primeira leitura preenche o anel inteiro. Partindo de
+ // zero, a média subia aos poucos (CLT/IAT levavam 800 ms para chegar ao valor real) e a
+ // partida logo após o boot calculava prime e enriquecimento com uma temperatura falsa.
+-static bool g_slow100_seeded = false;
+-// CLT: só amostras dentro da faixa entram na média (g_clt_seeded), para a ruim não contaminar a leitura antes de a
+-// falha ser confirmada. Sem leitura utilizável, publica uma estimativa.
++// CLT e IAT: só amostras dentro da faixa entram na média (g_*_seeded), para a ruim não contaminar a leitura antes de a
++// falha ser confirmada. Sem leitura utilizável, a CLT publica uma estimativa e a IAT o substituto.
++static bool     g_iat_seeded = false;
+ static bool     g_clt_seeded = false;
+ static bool     g_clt_have_good = false;
+ static bool     g_clt_estimating = false;
+@@ -237,7 +237,7 @@
+     g_oil_pos        = 0u;
+     g_maf_period_pos = 0u;
+     g_fast_sample_accum    = 0u;
+-    g_slow100_seeded       = false;
++    g_iat_seeded           = false;
+     g_clt_seeded           = false;
+     g_clt_have_good        = false;
+     g_clt_estimating       = false;
+@@ -935,10 +935,8 @@
+     const uint16_t clt_raw = ems::hal::adc_secondary_read(ems::hal::AdcSecondaryChannel::CLT);
+     const uint16_t iat_raw = ems::hal::adc_secondary_read(ems::hal::AdcSecondaryChannel::IAT);
+ 
+-    if (!g_slow100_seeded) {
+-        g_slow100_seeded = true;
+-        for (uint8_t i = 0u; i < 8u; ++i) { g_iat_buf[i] = iat_raw; }
+-    }
++    const SensorRange& iat_range = g_fault[static_cast<uint8_t>(SensorId::IAT)].range;
++    const bool iat_in_range = iat_raw >= iat_range.min_raw && iat_raw <= iat_range.max_raw;
+     const SensorRange& clt_range = g_fault[static_cast<uint8_t>(SensorId::CLT)].range;
+     const bool clt_in_range = clt_raw >= clt_range.min_raw && clt_raw <= clt_range.max_raw;
+     if (clt_in_range) {
+@@ -950,8 +948,14 @@
+         g_clt_pos = static_cast<uint8_t>((g_clt_pos + 1u) & 0x7u);
+     }
+ 
+-    g_iat_buf[g_iat_pos] = iat_raw;
+-    g_iat_pos = static_cast<uint8_t>((g_iat_pos + 1u) & 0x7u);
++    if (iat_in_range) {
++        if (!g_iat_seeded) {
++            g_iat_seeded = true;
++            for (uint8_t i = 0u; i < 8u; ++i) { g_iat_buf[i] = iat_raw; }
++        }
++        g_iat_buf[g_iat_pos] = iat_raw;
++        g_iat_pos = static_cast<uint8_t>((g_iat_pos + 1u) & 0x7u);
++    }
+ 
+     if (g_bench_clt_iat) {
+         // Banco HIL: sensores físicos ausentes — força valores válidos e limpa
+@@ -969,6 +973,8 @@
+         const uint16_t iat_avg = avg_n(g_iat_buf, 8);
+ 
+         const bool clt_failed = g_fault[static_cast<uint8_t>(SensorId::CLT)].active;
++        const bool iat_failed = g_fault[static_cast<uint8_t>(SensorId::IAT)].active;
++        if (iat_failed && !iat_in_range) { g_iat_seeded = false; }
+         if (clt_failed && !clt_in_range) { g_clt_seeded = false; }   // na cura, a média recomeça só com boas
+         if (!clt_failed && g_clt_seeded) {
+             // Sensor bom, ou amostra ruim ainda não confirmada (a média continua só com as boas).
+@@ -977,15 +983,13 @@
+             g_clt_have_good = true;
+             g_data_staging.clt_degc_x10 = g_clt_last_good_x10;
+         } else {
+-            const SensorRange& iat_range = g_fault[static_cast<uint8_t>(SensorId::IAT)].range;
+-            const bool iat_ok = !g_fault[static_cast<uint8_t>(SensorId::IAT)].active &&
+-                                iat_raw >= iat_range.min_raw && iat_raw <= iat_range.max_raw;
++            const bool iat_ok = !iat_failed && iat_in_range;
+             g_data_staging.clt_degc_x10 =
+                 clt_estimate_x10(iat_ok ? lut128(g_iat_table, iat_raw) : kFallbackIatDegcX10);
+         }
+-        g_data_staging.iat_degc_x10 = g_fault[static_cast<uint8_t>(SensorId::IAT)].active
+-                              ? kFallbackIatDegcX10
+-                              : lut128(g_iat_table, iat_avg);
++        g_data_staging.iat_degc_x10 = (!iat_failed && g_iat_seeded)
++                              ? lut128(g_iat_table, iat_avg)
++                              : kFallbackIatDegcX10;
+     }
+ 
+     // VBATT tem canal próprio (PC3/INP13, bloco 7 do plano da placa v1) e já não
+--- a/test/test_sensors.cpp
++++ b/test/test_sensors.cpp
+@@ -820,3 +820,69 @@
+ // KNOCK — SEGUNDA FASE
+ // ═══════════════════════════════════════════════════════════════════════════
+ 
++namespace {
++int16_t iat_after(int ticks) {
++    for (int i = 0; i < ticks; ++i) { sensors_test_tick_100ms(); }
++    return sensors_get().iat_degc_x10;
++}
++}  // namespace
++
++void test_sensors_iat_bad_samples(void) {
++    section("sensors: amostra de IAT fora de faixa não entra na média");
++    constexpr uint8_t kIatBit = 1u << static_cast<uint8_t>(SensorId::IAT);
++    constexpr uint16_t kClt = 2000u, kOpen = 4095u, kShort = 0u, kA = 1600u, kB = 3000u;
++    constexpr int16_t kSubst = 250;
++
++    // Uma ou duas ruins, sem confirmar falha: fica o valor exato.
++    clt_boot(kClt, kA);
++    CHECK_EQ(iat_after(10), ntc_x10(kA), "sensor bom");
++    constexpr uint16_t kBads[] = {kOpen, kShort};
++    for (const uint16_t bad : kBads) {
++        ntc_raws(kClt, bad);
++        CHECK_EQ(iat_after(1), ntc_x10(kA), "1 ruim não muda a leitura");
++        CHECK_EQ(iat_after(1), ntc_x10(kA), "2 ruins não mudam a leitura");
++        CHECK_EQ(sensors_get().fault_bits & kIatBit, 0u, "sem falha confirmada");
++        ntc_raws(kClt, kA);
++        CHECK_EQ(iat_after(3), ntc_x10(kA), "de volta");
++    }
++    for (int i = 0; i < 20; ++i) {
++        ntc_raws(kClt, (i & 1) ? kA : kOpen);
++        CHECK_EQ(iat_after(1), ntc_x10(kA), "alternando boa e ruim: estável");
++    }
++    CHECK_EQ(sensors_get().fault_bits & kIatBit, 0u, "alternando não confirma falha");
++
++    // Falha confirmada e cura noutra temperatura: sem resto do valor antigo.
++    ntc_raws(kClt, kOpen);
++    CHECK_EQ(iat_after(3), kSubst, "confirmada: substituto");
++    CHECK_TRUE((sensors_get().fault_bits & kIatBit) != 0u, "bit de falha");
++    ntc_raws(kClt, kB);
++    CHECK_EQ(iat_after(2), kSubst, "antes da cura");
++    CHECK_EQ(iat_after(1), ntc_x10(kB), "curado: leitura nova, inteira");
++
++    // Entre duas leituras boas a média continua de 8 amostras.
++    clt_boot(kClt, kA);
++    iat_after(10);
++    ntc_raws(kClt, kB);
++    CHECK_TRUE(iat_after(7) != ntc_x10(kB), "7 amostras: ainda na média");
++    CHECK_EQ(iat_after(1), ntc_x10(kB), "8 amostras: chegou");
++
++    // Energização com o sensor ruim.
++    clt_boot(kClt, kA);
++    iat_after(10);
++    clt_boot(kClt, kOpen);
++    CHECK_EQ(iat_after(1), kSubst, "primeira amostra ruim: substituto, sem resto do ciclo anterior");
++    ntc_raws(kClt, kB);
++    CHECK_EQ(iat_after(1), ntc_x10(kB), "primeira boa já vale");
++
++    // Limites da faixa da IAT (100..3900), que não é a da CLT (100..3800).
++    constexpr uint16_t kOk[] = {100u, 3850u, 3900u}, kOut[] = {99u, 3901u};
++    for (const uint16_t ok : kOk) {
++        clt_boot(kClt, ok);
++        CHECK_EQ(iat_after(1), ntc_x10(ok), "em faixa entra");
++    }
++    for (const uint16_t bad : kOut) {
++        clt_boot(kClt, bad);
++        CHECK_EQ(iat_after(1), kSubst, "fora de faixa não entra");
++    }
++    sensor_setup(); sensors_init();
++}
+--- a/test/suite_registry.h
++++ b/test/suite_registry.h
+@@ -51,6 +51,7 @@
+ void test_sensors_calibration(void);
+ void test_sensors_tick_100ms_clt_iat(void);
+ void test_sensors_clt_fault_estimate(void);
++void test_sensors_iat_bad_samples(void);
+ void test_sensors_fault_cure_debounce(void);
+ void test_sensors_tick_pedal_publishes(void);
+ void test_sensors_bench_app_fixed(void);
+--- a/test/run_all.cpp
++++ b/test/run_all.cpp
+@@ -77,6 +77,7 @@
+     test_sensors_calibration();
+     test_sensors_tick_100ms_clt_iat();
+     test_sensors_clt_fault_estimate();
++    test_sensors_iat_bad_samples();
+     test_sensors_fault_cure_debounce();
+     test_sensors_tick_pedal_publishes();
+ test_sensors_bench_app_fixed();
