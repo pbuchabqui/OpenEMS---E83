@@ -114,6 +114,15 @@ constexpr int32_t fuel_end_tcr2(uint32_t eoi_lead_deg, int32_t shift_x10) noexce
 constexpr bool phase_a_from_tcr2(int32_t tcr2, int32_t tooth0_tcr2) noexcept {
     return wrap(tcr2 - tooth0_tcr2, kCycleTicks) < kRevTicks;
 }
+// Posicao no ciclo (0..11999) de um valor do TCR2 em FULL_SYNC. O TCR2 tem 24 bits, so volta a zero fora de
+// FULL_SYNC, e 2^24 nao e multiplo do ciclo: o resto do TCR2 absoluto desloca 1216 ticks (73 graus) a cada
+// estouro. A referencia e o eng_cycle_tcr2_start do CRANK, que avanca um ciclo por vez no mesmo contador de 24
+// bits (o FUEL e o SPARK usam a mesma). A diferenca e lida com sinal: uma borda do ciclo anterior fica negativa.
+constexpr int32_t tcr2_in_cycle(uint32_t tcr2, uint32_t cycle_start) noexcept {
+    const uint32_t d = (tcr2 - cycle_start) & 0xFFFFFFu;
+    const int32_t s = (d & 0x800000u) != 0u ? static_cast<int32_t>(d) - 0x1000000 : static_cast<int32_t>(d);
+    return wrap(s, kCycleTicks);
+}
 // Angulo (0,1 grau, 0..3599 na volta, contado do dente 0) de uma transicao do came registrada no TCR2.
 constexpr uint16_t cam_edge_x10(int32_t edge_tcr2, int32_t tooth0_tcr2) noexcept {
     return static_cast<uint16_t>(tcr2_to_x10(wrap(edge_tcr2 - tooth0_tcr2, kRevTicks)) % 3600);

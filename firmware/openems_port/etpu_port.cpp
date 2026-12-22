@@ -218,6 +218,11 @@ inline void emios_write(uint32_t off, uint32_t v) noexcept {
 #endif
 }
 
+// Posicao no ciclo de um valor do TCR2 (so em FULL_SYNC; ver tcr2_in_cycle).
+inline int32_t cycle_pos(uint32_t tcr2) noexcept {
+    return port::tcr2_in_cycle(tcr2, fs_etpu_get_global_24(FS_ETPU_OFFSET_ENG_CYCLE_TCR2_START));
+}
+
 // Snapshot do estado ja lido por refresh() (sem trava; quem chama esta com MSR[EE] = 0).
 ems::drv::CkpSnapshot make_snapshot() noexcept {
     ems::drv::CkpSnapshot s{};
@@ -230,7 +235,7 @@ ems::drv::CkpSnapshot make_snapshot() noexcept {
         s.tooth_index = port::tooth_index_from_counter(g_crank.tooth_counter_gap);
     }
     if (pos == kEngPosFull) {
-        const int32_t tcr2 = static_cast<int32_t>(eTPU->TB2R_A.R & 0xFFFFFFu);
+        const int32_t tcr2 = cycle_pos(eTPU->TB2R_A.R);
         s.phase_A = port::phase_a_from_tcr2(tcr2, port::x10_to_tcr2(s_sync_x10));
         s.cmp_confirms = 2u;  // FULL_SYNC do eTPU so vem com o came decodificado
     }
@@ -314,7 +319,7 @@ void refresh() noexcept {
             const uint32_t item = cam_instance.cpba_log[i];
             const bool rising = (item & port::kCamLogRising) != 0u;
             if (rising != s_cmp_falling) {
-                s_cam_edge_x10 = port::cam_edge_x10(static_cast<int32_t>(item & port::kCamLogAngle),
+                s_cam_edge_x10 = port::cam_edge_x10(cycle_pos(item & port::kCamLogAngle),
                                                     port::x10_to_tcr2(s_sync_x10));
                 s_cam_edge_seq = s_cam_edge_seq + 1u;
             }

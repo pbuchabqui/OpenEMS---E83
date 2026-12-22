@@ -38,6 +38,7 @@ uint32_t cam_log[CAM_LOG_SIZE];
 uint64_t tb = 0u;
 int set_sync_calls = 0;
 uint32_t set_sync_adj = 0u;
+uint32_t cycle_start = 0u;   // eng_cycle_tcr2_start do CRANK
 int clear_flag_calls = 0;
 int get_states_calls = 0;
 e83_isr_t isr_by_src[256];
@@ -114,6 +115,7 @@ uint32_t fs_etpu_crank_set_sync(struct crank_instance_t*, uint24_t adj) {
     fake::set_sync_adj = adj;
     return FS_ETPU_ERROR_NONE;
 }
+uint24_t fs_etpu_get_global_24(uint32_t) { return fake::cycle_start; }
 void fs_etpu_clear_chan_interrupt_flag(uint8_t) { ++fake::clear_flag_calls; }
 static int fuel_idx(struct fuel_instance_t* p) { return p->chan_num - ETPU_CH_FUEL_1; }
 static int spark_idx(struct spark_instance_t* p) { return p->chan_num - ETPU_CH_SPARK_1; }
@@ -397,6 +399,13 @@ int main() {
     s = ems::drv::ckp_snapshot();
     EXPECT_EQ(s.phase_A, false);
     EXPECT_EQ(ecu_sched_is_sequential(), 1u);
+    // Depois de um estouro do TCR2 (1398 ciclos = 16776000 ticks) a fase nao pode andar.
+    fake::cycle_start = 16776000u;
+    g_etpu_regs.TB2R_A.R = (16776000u + 10700u) & 0xFFFFFFu;
+    EXPECT_EQ(ems::drv::ckp_snapshot().phase_A, true);
+    g_etpu_regs.TB2R_A.R = (16776000u + 4600u) & 0xFFFFFFu;
+    EXPECT_EQ(ems::drv::ckp_snapshot().phase_A, false);
+    fake::cycle_start = 0u;
 
     // Commit: 10 graus, dwell 1 ms, pulso 2 ms -> 4 SPARK e 4 FUEL configurados e liberados.
     fake::clear_calls();
@@ -528,6 +537,15 @@ int main() {
     (void)ems::drv::ckp_snapshot();
     EXPECT_EQ(ems::drv::ckp_get_cam_edge(&ang), 3u);
     EXPECT_EQ(ang, 1620u);                       // (1300 - 10600) mod 6000 = 2700 ticks
+    // Mesma borda um estouro do TCR2 depois: mesmo angulo.
+    fake::cycle_start = 16776000u;
+    fake::cam_log[0] = port::kCamLogRising | ((16776000u + 1300u) & 0xFFFFFFu);
+    fake::crank.counter_cycle = 1u;
+    fake::cam = {1u, 0u, 0u};
+    (void)ems::drv::ckp_snapshot();
+    EXPECT_EQ(ems::drv::ckp_get_cam_edge(&ang), 4u);
+    EXPECT_EQ(ang, 1620u);
+    fake::cycle_start = 0u;
 
     // RPM por ciclo: o 1o intervalo depois de entrar em FULL_SYNC e descartado.
     fake::tb = 1000000u;
