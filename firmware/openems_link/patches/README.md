@@ -12,5 +12,7 @@ suíte de host do próprio OpenEMS. O repositório original do OpenEMS não é a
   em N voltas (M2). Desligado por padrão (page0[448]).
 - `0004-pos-partida-por-voltas.patch`: o enriquecimento pós-partida decai por voltas em vez de tempo (M3, em parte).
   Desligado por padrão (page0[449]).
+- `0005-clt-em-falha-sem-aprendizado.patch`: com o sensor de água em falha, LTFT, LEARN e X-τ não aprendem; o STFT segue e é
+  zerado na volta do sensor (M17). Sempre ativo; só age em falha.
 
 Formato: `diff -u` com caminhos `a/` e `b/` (`patch -p1 -F0`).

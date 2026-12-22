@@ -1,6 +1,6 @@
 # OpenEMS × MS42 (Funktionsrahmen): comparação de funcionamento e lacunas para a E83
 
-> **Status:** versão enxuta para repo público (sem fórmulas nem calibração do FR). Levantamento feito em 2026-12-21 a partir da leitura do texto, com uma segunda passada no mesmo dia: sincronismo, variáveis de sistema, apontadores e reconferência, no código e no FR, de M1–M10, M12 e A3 (M11 e M13 não foram reabertas). Nada foi medido em motor. Das lacunas, A1, A4, A7, M1, M2, M14 e parte da M3 estão implementadas (testadas no host, não no chip; a M1, a M2 e a M3 vêm desligadas).
+> **Status:** versão enxuta para repo público (sem fórmulas nem calibração do FR). Levantamento feito em 2026-12-21 a partir da leitura do texto, com uma segunda passada no mesmo dia: sincronismo, variáveis de sistema, apontadores e reconferência, no código e no FR, de M1–M10, M12 e A3 (M11 e M13 não foram reabertas). Nada foi medido em motor. Das lacunas, A1, A4, A7, M1, M2, M14, M17 e parte da M3 estão implementadas (testadas no host, não no chip; a M1, a M2 e a M3 vêm desligadas).
 
 ## O que foi comparado
 
@@ -266,7 +266,8 @@ Não vale para a E83, mas vale para o OpenEMS no STM32: a falha não tem limite 
 | M14 | ~~Substituto de CLT em falha que impedia a partida a frio~~. **Feito por patch:** CLT estimada | §10B | Feita |
 | M15 | **Nova.** Modo de emergência pelo came com o virabrequim em falha | §10A | Baixa |
 | M16 | **Nova.** O corte por pedal no fundo só vale depois de o laço ver rpm; o prime pode sair antes, com o pedal no fundo | §1 | Média |
-| M17 | **Nova.** STFT/LTFT e X-τ continuam aprendendo com a CLT em falha, sobre uma temperatura que não é medida (com a M14, numa partida a frio, só depois que a estimativa passa do limiar de malha fechada) | §5, §10B | Baixa |
+| M17 | ~~LTFT e X-τ aprendiam com a CLT em falha~~. **Feito por patch (0005):** LTFT, LEARN e X-τ bloqueados; o STFT segue e é zerado quando o sensor volta. Limite: os DTCs de mistura pobre/rica ainda podem aparecer como consequência do sensor | §5, §10B | Feita |
+| M18 | **Nova.** IAT em falha vira 25 °C fixo, que entra na densidade do ar, e LTFT/X-τ continuam aprendendo | §5, §10B | Baixa |
 
 **Onde o OpenEMS é igual ou melhor:**
 - tempo morto, ΔP e pulso pequeno;
