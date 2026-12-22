@@ -266,7 +266,7 @@ Não vale para a E83, mas vale para o OpenEMS no STM32: a falha não tem limite 
 | M14 | ~~Substituto de CLT em falha que impedia a partida a frio~~. **Feito por patch:** CLT estimada | §10B | Feita |
 | M15 | **Nova.** Modo de emergência pelo came com o virabrequim em falha | §10A | Baixa |
 | M16 | **Nova.** O corte por pedal no fundo só vale depois de o laço ver rpm; o prime pode sair antes, com o pedal no fundo | §1 | Média |
-| M17 | **Nova.** STFT/LTFT e X-τ continuam aprendendo com a CLT em falha, sobre uma temperatura que não é medida | §5, §10B | Baixa |
+| M17 | **Nova.** STFT/LTFT e X-τ continuam aprendendo com a CLT em falha, sobre uma temperatura que não é medida (com a M14, numa partida a frio, só depois que a estimativa passa do limiar de malha fechada) | §5, §10B | Baixa |
 
 **Onde o OpenEMS é igual ou melhor:**
 - tempo morto, ΔP e pulso pequeno;
