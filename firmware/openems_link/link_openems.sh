@@ -151,6 +151,12 @@ fora_can=$("$OBJDUMP" -d -M raw "$OUT/obj/can_e83_on.o" \
     | comm -23 - <(grep -v '^#' "$MPC/e200z6_mnemonics.txt" | sort -u) | tr '\n' ' ')
 [ -z "$fora_can" ] || bad "can_e83.cpp (pads ligados): mnemonicos fora do e200z6: $fora_can"
 
+# Janelas de dente do CRANK (razoes de etpu_e83_cfg.h) contra o modelo de partida.
+if command -v "$HOSTCXX" > /dev/null; then
+    "$HOSTCXX" -std=c++17 -O3 -Wall -Wextra -Werror -DE83_XTAL_HZ=$XTAL -I$MPC -I$MPC/../etpu/e83 \
+        "$PORT/test_crank_windows.cpp" -o "$OUT/t_crank_win" \
+        && "$OUT/t_crank_win" | tail -3 && [ "${PIPESTATUS[0]}" = 0 ] || bad "janelas do CRANK no modelo de partida"
+fi
 # Driver UART (eSCI): teste de host nos dois estados do portao, e sempre no link (inerte com o portao em 0).
 if command -v "$HOSTCXX" > /dev/null; then
     for v in 1 0; do

@@ -115,7 +115,7 @@ struct etpu_config_t my_etpu_config =
 };
 
 /* ============================================================================
- * 4. CRANK - roda 60-2 (valores do demo AN4908, adaptados de 36-1 para 60-2)
+ * 4. CRANK - roda 60-2 (demo AN4908 adaptado de 36-1; razoes das janelas em etpu_e83_cfg.h, escolhidas no modelo)
  * ============================================================================ */
 struct crank_instance_t crank_instance =
 {
@@ -144,11 +144,11 @@ struct crank_config_t crank_config =
   TEETH_TILL_GAP + TEETH_IN_GAP, /* teeth_per_sync: 60 = 1 volta entre falhas */
   MSEC2TCR1(10),                 /* blank_time */
   5,                             /* blank_teeth */
-  UFRACT24(0.6),                 /* gap_ratio: teste ABA, falha se 0,6*T_falha > T_dente */
-  UFRACT24(0.2),                 /* win_ratio_normal */
-  UFRACT24(0.5),                 /* win_ratio_across_gap */
-  UFRACT24(0.2),                 /* win_ratio_after_gap */
-  UFRACT24(0.5),                 /* win_ratio_after_timeout */
+  UFRACT24(CRANK_GAP_RATIO),     /* gap_ratio: teste ABA, falha se 0,6*T_falha > T_dente */
+  UFRACT24(CRANK_WIN_RATIO_NORMAL),
+  UFRACT24(CRANK_WIN_RATIO_ACROSS_GAP),
+  UFRACT24(CRANK_WIN_RATIO_AFTER_GAP),
+  UFRACT24(CRANK_WIN_RATIO_AFTER_TIMEOUT),
   MSEC2TCR1(50)                  /* first_tooth_timeout: ~20 rpm em 60-2 */
 };
 

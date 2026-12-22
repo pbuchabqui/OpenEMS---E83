@@ -26,6 +26,14 @@ E83_STATIC_ASSERT(SYS_FREQ_HZ == (E83_FSYS_HZ), "SYS_FREQ_HZ do eTPU difere de E
 #define MSEC2TCR1(x)          ((uint32_t)((uint64_t)TCR1_FREQ_HZ * (uint64_t)(x) / 1000ULL))
 #define UFRACT24(x)           ((uint32_t)((x) * 0xFFFFFF))
 
+/* Razoes das janelas do CRANK (fracao do periodo de referencia). Fonte unica para o etpu_init.c e para o modelo
+   de partida (openems_port/test_crank_windows.cpp), que documenta a escolha. */
+#define CRANK_GAP_RATIO                 0.6
+#define CRANK_WIN_RATIO_NORMAL          0.25
+#define CRANK_WIN_RATIO_ACROSS_GAP      0.9
+#define CRANK_WIN_RATIO_AFTER_GAP       0.4
+#define CRANK_WIN_RATIO_AFTER_TIMEOUT   0.5
+
 #define TEETH_TILL_GAP        58
 #define TEETH_IN_GAP          2
 #define TEETH_PER_CYCLE       120                                      /* 720 graus */
