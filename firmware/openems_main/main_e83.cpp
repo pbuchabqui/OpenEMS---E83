@@ -307,6 +307,9 @@ static void openems_init() noexcept {
     ems::hal::adc_idle_poll(millis());
     for (const uint32_t t0 = millis(); (millis() - t0) < 3u;) {
     }
+    // E83: primeira leitura de CLT, IAT e VBATT antes do laco. Sem ela o combustivel usava 0,0 C ate o 1o tick de
+    // 100 ms. O driver eQADC precisa entregar esses canais convertidos ate o fim da espera acima.
+    ems::drv::sensors_tick_100ms();
     g_etb_initialized = etb_control_init();
     if (g_etb_initialized) { ems::engine::etb_autocal_start(); }
     torque_manager_init();
