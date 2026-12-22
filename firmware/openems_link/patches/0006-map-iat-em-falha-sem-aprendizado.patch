@@ -1,0 +1,105 @@
+--- a/src/engine/engine_calc.cpp
++++ b/src/engine/engine_calc.cpp
+@@ -36,6 +36,9 @@
+ }
+ constexpr uint8_t  kFaultBitMap  = (1u << 0u);  // SensorId::MAP
+ constexpr uint8_t  kFaultBitClt  = (1u << 3u);  // SensorId::CLT
++constexpr uint8_t  kFaultBitIat  = (1u << 4u);  // SensorId::IAT
++// Sensores cuja falha troca uma medida do cálculo de combustível por uma estimativa.
++constexpr uint8_t  kFaultBitsNoLearn = kFaultBitMap | kFaultBitClt | kFaultBitIat;
+ constexpr uint8_t  kFaultBitFuel = (1u << 6u);  // SensorId::FUEL_PRESS
+ constexpr uint8_t  kFaultBitOil  = (1u << 7u);  // SensorId::OIL_PRESS
+ // Coolant protection (value-based, not just open/short fault_bits).
+@@ -182,8 +185,8 @@
+     const ems::drv::SensorData& sensors = in.sensors;
+     s_out.committed = false;
+ 
+-    // CLT em falha: a temperatura é estimada, então nada se aprende sobre ela.
+-    fuel_trim_set_adapt_inhibit((sensors.fault_bits & kFaultBitClt) != 0u);
++    // MAP, CLT ou IAT em falha: o cálculo usa estimativa, então nada se aprende sobre ela.
++    fuel_trim_set_adapt_inhibit((sensors.fault_bits & kFaultBitsNoLearn) != 0u);
+ 
+     const bool full_sync = (snap.state == ems::drv::SyncState::FULL_SYNC);
+     const bool sched_sync = (snap.state == ems::drv::SyncState::HALF_SYNC || full_sync);
+--- a/src/engine/fuel_trim.h
++++ b/src/engine/fuel_trim.h
+@@ -73,8 +73,8 @@
+ // Junto com AE e corte de combustível, dispara o hold-off do STFT/LTFT: atraso(rpm, carga) + margem sem integrar.
+ void fuel_trim_note_transient() noexcept;
+ 
+-// Bloqueia o que é aprendido (LTFT multiplicativo e aditivo, LEARN e X-τ) enquanto a temperatura usada não for
+-// medida. O STFT continua: corrige pela lambda e não é gravado. Ao desbloquear, o STFT recomeça do zero, para o
++// Bloqueia o que é aprendido (LTFT multiplicativo e aditivo, LEARN e X-τ) enquanto a pressão ou a temperatura
++// usadas não forem medidas. O STFT continua: corrige pela lambda e não é gravado. Ao desbloquear, o STFT recomeça do zero, para o
+ // LTFT não absorver a correção do erro da estimativa.
+ void fuel_trim_set_adapt_inhibit(bool inhibit) noexcept;
+ bool fuel_trim_adapt_inhibited() noexcept;
+--- a/docs/fueling_system.md
++++ b/docs/fueling_system.md
+@@ -66,7 +66,7 @@
+ 
+ Depois de uma tentativa que recebeu combustível (prime entregue ou injeção de partida) e não pegou, o combustível do prime, sem o dead time, é multiplicado por `oem_repeat_prime_pct` (page0[446]) durante `oem_repeat_prime_window_s` (page0[447]), contados da parada, e as voltas do decaimento de partida continuam de onde pararam. Desligado por padrão (e com 0 ou 0xFF). O estado fica em RAM: um reset na partida volta ao prime inteiro. O prime é dado como entregue quando o agendador é chamado; se o backend o recusar, a redução vale mesmo assim. Sem calibração: pede motor.
+ 
+-Com o sensor de água em falha a CLT é estimada, e nada se aprende sobre ela: LTFT (multiplicativo e aditivo), LEARN e X-τ ficam bloqueados. O STFT continua e é zerado quando o sensor volta. Os valores já aprendidos continuam aplicados.
++Com o MAP, o sensor de água ou o de temperatura do ar em falha, o cálculo usa uma estimativa (modelo de coletor, CLT estimada ou IAT de 25 °C), e nada se aprende sobre ela: LTFT (multiplicativo e aditivo), LEARN e X-τ ficam bloqueados. O STFT continua e é zerado quando o último sensor em falha volta. Os valores já aprendidos continuam aplicados.
+ 
+ Na saída da partida o pulso passa do de partida ao de marcha de um passo para o outro. Com `oem_crank_exit_blend_revs` (page0[448]) o pulso de marcha é multiplicado pela razão entre os dois, levada a 1,0 nesse número de voltas; MAP e pedal continuam valendo, qualquer corte de combustível encerra a transição e STFT/LTFT esperam. Desligado por padrão (0 ou 0xFF). Sem calibração: pede motor.
+ 
+--- a/test/test_engine_calc.cpp
++++ b/test/test_engine_calc.cpp
+@@ -358,6 +358,7 @@
+ 
+ namespace {
+ constexpr uint8_t kCltBit = 1u << 3u;
++constexpr uint8_t kMapBit = 1u << 0u, kIatBit = 1u << 4u;   // SensorId::MAP / IAT
+ // Malha fechada com λ pobre: um passo do motor (que lê os bits de falha) e um do STFT a cada 100 ms.
+ void trim_cycles(uint32_t& now, int n, uint8_t fault_bits, uint32_t pw_us, int16_t lambda_x1000 = 1080) {
+     for (int i = 0; i < n; ++i) {
+@@ -383,7 +384,7 @@
+ }  // namespace
+ 
+ void test_engine_calc_clt_fault_no_learning(void) {
+-    section("engine_calc: CLT em falha não deixa LTFT, LEARN nem X-τ aprenderem; o STFT segue");
++    section("engine_calc: CLT, MAP ou IAT em falha não deixam LTFT, LEARN nem X-τ aprenderem; o STFT segue");
+     tables_flat(60, 1000, 22);
+     const uint8_t saved_cl = closed_loop_enable;
+     const auto saved_wait = closed_loop_post_start_s;
+@@ -398,7 +399,7 @@
+     trim_cycles(t, 50, 0u, kBigPw, 1000);               // λ no alvo: o LEARN só conta amostra convergida
+     CHECK_TRUE(learned > 0 && hits_total() > 0, "controle: sensor bom aprende LTFT e LEARN");
+     trim_fresh();
+-    trim_cycles(t, 100, static_cast<uint8_t>(~kCltBit), kBigPw);
++    trim_cycles(t, 100, static_cast<uint8_t>(~(kMapBit | kCltBit | kIatBit)), kBigPw);
+     CHECK_EQ(fuel_get_ltft_at(30000u, 100u), learned, "outros bits de falha: igual ao sensor bom");
+     trim_fresh();
+     trim_cycles(t, 100, kCltBit, kBigPw);
+@@ -414,6 +415,29 @@
+     trim_cycles(t, 100, kCltBit, kSmallPw);
+     CHECK_EQ(fuel_get_ltft_add_at(30000u, 100u), 0, "LTFT aditivo parado");
+ 
++    // MAP e IAT em falha: a pressão e a temperatura do cálculo também são estimadas.
++    for (const uint8_t bit : {kMapBit, kIatBit}) {
++        trim_fresh();
++        trim_cycles(t, 100, bit, kBigPw);
++        CHECK_TRUE(fuel_get_stft_pct_x10() > 0, "MAP/IAT em falha: o STFT corrige");
++        CHECK_EQ(fuel_get_ltft_at(30000u, 100u), 0, "MAP/IAT: LTFT multiplicativo parado");
++        trim_cycles(t, 50, bit, kBigPw, 1000);
++        CHECK_EQ(hits_total(), 0, "MAP/IAT: LEARN parado");
++        trim_fresh();
++        trim_cycles(t, 100, bit, kSmallPw);
++        CHECK_EQ(fuel_get_ltft_add_at(30000u, 100u), 0, "MAP/IAT: LTFT aditivo parado");
++    }
++    // Cura parcial: enquanto sobrar um dos três em falha, continua bloqueado.
++    trim_fresh();
++    trim_cycles(t, 100, kMapBit | kIatBit, kBigPw);
++    const int16_t loaded = fuel_get_stft_pct_x10();
++    trim_cycles(t, 1, kIatBit, kBigPw);
++    CHECK_TRUE(fuel_trim_adapt_inhibited(), "um sensor voltou, o outro não");
++    CHECK_TRUE(fuel_get_stft_pct_x10() >= loaded && loaded > 20, "STFT não zera na cura parcial");
++    engine_calc_step(input_at(t += 2u, 3000u, 100u, 300u));
++    CHECK_FALSE(fuel_trim_adapt_inhibited(), "os dois voltaram");
++    CHECK_EQ(fuel_get_stft_pct_x10(), 0, "agora o STFT zera");
++
+     // O que já foi aprendido fica e continua aplicado.
+     trim_fresh();
+     trim_cycles(t, 100, 0u, kBigPw);

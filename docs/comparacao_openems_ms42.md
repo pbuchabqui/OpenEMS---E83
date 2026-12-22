@@ -1,6 +1,6 @@
 # OpenEMS × MS42 (Funktionsrahmen): comparação de funcionamento e lacunas para a E83
 
-> **Status:** versão enxuta para repo público (sem fórmulas nem calibração do FR). Levantamento feito em 2026-12-21 a partir da leitura do texto, com uma segunda passada no mesmo dia: sincronismo, variáveis de sistema, apontadores e reconferência, no código e no FR, de M1–M10, M12 e A3 (M11 e M13 não foram reabertas). Nada foi medido em motor. Das lacunas, A1, A4, A7, M1, M2, M14, M17 e parte da M3 estão implementadas (testadas no host, não no chip; a M1, a M2 e a M3 vêm desligadas).
+> **Status:** versão enxuta para repo público (sem fórmulas nem calibração do FR). Levantamento feito em 2026-12-21 a partir da leitura do texto, com uma segunda passada no mesmo dia: sincronismo, variáveis de sistema, apontadores e reconferência, no código e no FR, de M1–M10, M12 e A3 (M11 e M13 não foram reabertas). Nada foi medido em motor. Das lacunas, A1, A4, A7, M1, M2, M14, M17, M18 e parte da M3 estão implementadas (testadas no host, não no chip; a M1, a M2 e a M3 vêm desligadas).
 
 ## O que foi comparado
 
@@ -267,7 +267,8 @@ Não vale para a E83, mas vale para o OpenEMS no STM32: a falha não tem limite 
 | M15 | **Nova.** Modo de emergência pelo came com o virabrequim em falha | §10A | Baixa |
 | M16 | **Nova.** O corte por pedal no fundo só vale depois de o laço ver rpm; o prime pode sair antes, com o pedal no fundo | §1 | Média |
 | M17 | ~~LTFT e X-τ aprendiam com a CLT em falha~~. **Feito por patch (0005):** LTFT, LEARN e X-τ bloqueados; o STFT segue e é zerado quando o sensor volta. Limite: os DTCs de mistura pobre/rica ainda podem aparecer como consequência do sensor | §5, §10B | Feita |
-| M18 | **Nova.** LTFT, LEARN e X-τ continuam aprendendo com outros sensores do cálculo de combustível em falha. MAP: a pressão passa a vir de um modelo não calibrado por borboleta e rpm (`engine/map_estimator.cpp`), que escolhe a célula e o pulso. IAT: 25 °C fixo na densidade do ar | §5, §10B | Média |
+| M18 | ~~LTFT, LEARN e X-τ aprendiam com MAP ou IAT em falha~~. **Feito por patch (0006):** mesmo bloqueio da M17; o STFT segue e é zerado quando o último sensor em falha volta. Limites: a falha do MAP cura com 3 amostras boas, tomadas várias vezes por volta, então mau contato pode zerar o STFT com frequência; a média da IAT não descarta amostra fora de faixa e pode ficar contaminada por menos de 1 s depois da cura, já sem bloqueio | §5, §10B | Feita |
+| M19 | **Nova.** Com MAP em falha, o aprendizado de detonação continua e escolhe a célula pela pressão estimada (`knock_set_operating_point`) | §10B | Baixa |
 
 **Onde o OpenEMS é igual ou melhor:**
 - tempo morto, ΔP e pulso pequeno;

@@ -14,5 +14,7 @@ suíte de host do próprio OpenEMS. O repositório original do OpenEMS não é a
   Desligado por padrão (page0[449]).
 - `0005-clt-em-falha-sem-aprendizado.patch`: com o sensor de água em falha, LTFT, LEARN e X-τ não aprendem; o STFT segue e é
   zerado na volta do sensor (M17). Sempre ativo; só age em falha.
+- `0006-map-iat-em-falha-sem-aprendizado.patch`: o mesmo bloqueio para MAP e IAT em falha (M18); o STFT só é zerado quando o
+  último dos três sensores volta. Sempre ativo.
 
 Formato: `diff -u` com caminhos `a/` e `b/` (`patch -p1 -F0`).
