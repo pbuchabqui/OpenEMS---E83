@@ -9,8 +9,8 @@
  * compilador confere cada assinatura.
  *
  * Grupos (ver o plano, Artefatos):
- *   1. HAL do chip (ADC, SD, PWM, GPIO auxiliar, ETB/EWG, flex fuel, A/C, UART, sistema): drivers da E83 a
- *      escrever. As funcoes que so o main chama (UART, adc_idle_poll, init de flex/A/C,
+ *   1. HAL do chip (ADC, SD, PWM, GPIO auxiliar, ETB/EWG, flex fuel, A/C, sistema): drivers da E83 a
+ *      escrever. As funcoes que so o main chama (adc_idle_poll, init de flex/A/C,
  *      etb_driver_pins_safe_early) entraram com o porte do main.
  *   2. Agendador/CKP: nao e mais stub. O backend TIM5 do STM32 (ecu_sched.cpp e ckp.cpp) fica fora do link e o
  *      adaptador eTPU (firmware/openems_port/etpu_port.cpp) implementa o contrato.
@@ -32,7 +32,6 @@
 #include "hal/sd.h"
 #include "hal/system.h"
 #include "hal/timer.h"
-#include "hal/uart.h"
 
 extern "C" [[noreturn]] void e83_trap(void);
 
@@ -92,16 +91,6 @@ bool sd_read_start(uint32_t, uint8_t*) noexcept E83_STUB
 bool sd_write_start(uint32_t, const uint8_t*) noexcept E83_STUB
 SdOpStatus sd_op_status() noexcept E83_STUB
 void sd_op_ack() noexcept E83_STUB
-
-#ifndef E83_PINOUT_CONFIRMADO
-void uart0_init(uint32_t) noexcept E83_STUB
-void uart0_poll_rx(uint16_t) noexcept E83_STUB
-void uart0_enable_rx() noexcept E83_STUB
-bool uart0_rx_pop(uint8_t&) noexcept E83_STUB
-bool uart0_tx_push(uint8_t) noexcept E83_STUB
-void uart0_tx_poll_nb(uint16_t) noexcept E83_STUB
-uint16_t uart0_tx_free() noexcept E83_STUB
-#endif  /* E83_PINOUT_CONFIRMADO: o driver real em firmware/mpc5565/uart.c entra no link */
 
 void tim4_pwm_init(uint32_t) E83_STUB
 void tim4_set_duty(uint8_t, uint16_t) noexcept E83_STUB

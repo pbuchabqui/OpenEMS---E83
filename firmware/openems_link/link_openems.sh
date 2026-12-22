@@ -151,14 +151,24 @@ fora_can=$("$OBJDUMP" -d -M raw "$OUT/obj/can_e83_on.o" \
     | comm -23 - <(grep -v '^#' "$MPC/e200z6_mnemonics.txt" | sort -u) | tr '\n' ' ')
 [ -z "$fora_can" ] || bad "can_e83.cpp (pads ligados): mnemonicos fora do e200z6: $fora_can"
 
-# Driver UART (eSCI) da E83: entra no link so com o pinout confirmado (caso
-# contrario os stubs de e83_openems_stubs.cpp satisfazem a chamada e reiniciam).
-uart_obj=""
-if [ "${E83_PINOUT_CONFIRMADO:-0}" = "1" ]; then
-    "$CXX" $CXXFL -Werror -I$MPC -DE83_XTAL_HZ=$XTAL -c "$MPC/uart.c" -o "$OUT/obj/uart.o" \
-        || bad "uart.c nao compila para o alvo: $(grep -m3 error "$OUT/obj/uart.err" | tr '\n' ' ')"
-    uart_obj="$OUT/obj/uart.o"
+# Driver UART (eSCI): teste de host nos dois estados do portao, e sempre no link (inerte com o portao em 0).
+if command -v "$HOSTCXX" > /dev/null; then
+    for v in 1 0; do
+        gcc -std=c99 -Wall -Wextra -Werror -DE83_HOST_TEST -DE83_UART_PADS_VERIFIED=$v -DE83_XTAL_HZ=$XTAL -I$MPC \
+            -c "$MPC/uart.c" -o "$OUT/obj/uart_host$v.o" \
+            && "$HOSTCXX" -std=c++17 -Wall -Wextra -Werror -DE83_HOST_TEST -DE83_UART_PADS_VERIFIED=$v -I$PORT -I$MPC \
+                -I$OE/src "$PORT/test_uart_e83.cpp" "$PORT/uart_e83.cpp" "$OUT/obj/uart_host$v.o" -o "$OUT/t_uart$v" \
+            && "$OUT/t_uart$v" | tail -1 && [ "${PIPESTATUS[0]}" = 0 ] || bad "teste de host da UART (portao $v)"
+    done
 fi
+"$CC" $CFL -c "$MPC/uart.c" -o "$OUT/obj/uart.o" || bad "uart.c nao compila para o alvo"
+"$CXX" $CXXFL -Werror -I$PORT -I$MPC -c "$PORT/uart_e83.cpp" -o "$OUT/obj/uart_e83.o" || bad "uart_e83.cpp nao compila"
+# Com o portao desligado o compilador descarta o caminho do hardware: compila e audita tambem com ele ligado.
+"$CC" $CFL -DE83_UART_PADS_VERIFIED=1 -c "$MPC/uart.c" -o "$OUT/obj/uart_on.o" || bad "uart.c (pads ligados) nao compila"
+fora_uart=$("$OBJDUMP" -d -M raw "$OUT/obj/uart_on.o" \
+    | awk -F'\t' 'NF >= 3 { split($3, a, " "); m = a[1]; if (m == "" || m == ".long") next; print m }' | sort -u \
+    | comm -23 - <(grep -v '^#' "$MPC/e200z6_mnemonics.txt" | sort -u) | tr '\n' ' ')
+[ -z "$fora_uart" ] || bad "uart.c (pads ligados): mnemonicos fora do e200z6: $fora_uart"
 if command -v qemu-ppc > /dev/null; then
     "$CXX" -static -std=c++17 -O2 -Wall -Wextra -Werror -I$PORT -I$OE/src "$PORT/test_nvm_log.cpp" "$PORT/nvm_log.cpp" \
         -o "$OUT/t_nvm_ppc" && qemu-ppc "$OUT/t_nvm_ppc" 17 | tail -1 && [ "${PIPESTATUS[0]}" = 0 ] \
@@ -182,8 +192,8 @@ grep -qi 'stm32h562' "$MAIN" && bad "main_e83.cpp menciona stm32h562"
 "$CC" $ARCH -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none -Wl,--orphan-handling=error \
     -T "$MPC/mpc5565_e83.ld" -Wl,--no-undefined -Wl,-Map,"$OUT/e83_openems.map" \
     "$OUT/obj/crt0.o" "$OUT/obj/rt.o" "$OUT/obj/clock.o" "$OUT/obj/flash_biu.o" "$OUT/obj/intc.o" "$OUT/obj/timebase.o" \
-    "$OUT/obj/watchdog.o" "$OUT/obj/sysinfo.o" "$OUT/obj/flash_nvm.o" "$OUT/obj/nvm_log.o" "$OUT/obj/nvm_e83.o" "$OUT/obj/can_e83.o" \
-    "$E"/etpu_*.o "$OUT/obj/main.o" "$OUT/obj/etpu_port.o" "$OUT/obj/stubs.o" $uart_obj $objs -lgcc -o "$OUT/e83_openems.elf" 2> "$OUT/link.err" \
+    "$OUT/obj/watchdog.o" "$OUT/obj/sysinfo.o" "$OUT/obj/flash_nvm.o" "$OUT/obj/nvm_log.o" "$OUT/obj/nvm_e83.o" "$OUT/obj/can_e83.o" "$OUT/obj/uart.o" "$OUT/obj/uart_e83.o" \
+    "$E"/etpu_*.o "$OUT/obj/main.o" "$OUT/obj/etpu_port.o" "$OUT/obj/stubs.o" $objs -lgcc -o "$OUT/e83_openems.elf" 2> "$OUT/link.err" \
     || { bad "link: $(grep -m5 -E 'error|undefined|ASSERT|orphan|overflow' "$OUT/link.err" | tr '\n' ' ')"; exit 1; }
 
 u=$("$NM" -u "$OUT/e83_openems.elf"); [ -z "$u" ] || bad "indefinidos: $u"

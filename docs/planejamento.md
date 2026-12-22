@@ -27,7 +27,7 @@ Este arquivo só aponta para ele e lista o estado. Não copie decisões para cá
 
 ## Próximo no firmware
 
-- UART (eSCI) implementado em `firmware/mpc5565/uart.{c,h}` (ring buffers RX/TX, baud rate configurável, ISR do eSCI); entra no link so com `E83_PINOUT_CONFIRMADO=1` (gate de pinagem, igual ao CAN). Antes disso, os stubs de `e83_openems_stubs.cpp` satisfazem a chamada e reiniciam o chip se alcançados.
+- UART (eSCI A) em `firmware/mpc5565/uart.{c,h}` e `firmware/openems_port/uart_e83.cpp`: por interrupção, sempre no link e inerte com `E83_UART_PADS_VERIFIED=0`; TXDA/RXDA em PCR89/90 é suposição a confirmar na bancada. Teste de host contra um modelo do eSCI; não rodou no chip, errata não conferida.
 - SIU, eQADC, PWM e ETB apos a matriz de pinos.
 
 ---

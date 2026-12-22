@@ -82,6 +82,7 @@
 // E83: HAL do MPC5565 (no lugar dos headers do STM32).
 extern "C" {
 #include "can_e83.h"
+#include "uart.h"
 #include "clock.h"
 #include "flash_biu.h"
 #include "intc.h"
@@ -227,6 +228,7 @@ static void openems_init() noexcept {
     if (g_clock_ok) { e83_flash_biu_init(); }
     e83_nvm_flash_init(g_clock_ok ? 1 : 0);   // E83: gravar/apagar a NVM so com o PLL travado (errata e605)
     e83_can_clock_ok(g_clock_ok ? 1 : 0);     // E83: sem o PLL o bit timing do CAN estaria errado
+    e83_uart_clock_ok(g_clock_ok ? 1 : 0);    // e o baud da UART tambem
 
     // 1a) Saidas em estado seguro antes de qualquer espera.
     ::ecu_sched_outputs_safe_early();

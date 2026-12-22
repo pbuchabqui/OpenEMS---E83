@@ -591,10 +591,10 @@ Nesta etapa, a lógica de controle do seu projeto STM32 é conectada aos perifé
     - `e83_tick_hook` (1 ms, `MSR[EE] = 0`) chama `ecu_sched_watchdog_poll`, como o `ecu_sched_systick_hook` do STM32.
     - Removidos por não existirem na E83: LED, USB CDC e a espera de 300 ms, `tim5_ic_init`, `out_oc_hw_init`, `nvm_boot_first_op` (errata do STM32), `cs_prof_init`, NVIC, SD e datalog.
     - `iwdg_kick` chama `e83_wdt_kick` (ver "Watchdog do núcleo e identificação do chip" abaixo); a condição de kick pelo slot do ETB ficou como no original.
-    - Transporte: UART pela HAL genérica (`hal/uart.h`, stub até o driver do eSCI) e tuning pelo CAN (`EMS_TUNING_CAN=1`).
+    - Transporte: UART pela HAL genérica (`hal/uart.h`, driver do eSCI A com os pads desligados) e tuning pelo CAN (`EMS_TUNING_CAN=1`).
   - **No adaptador:** `ecu_sched_set_inj_pw_ticks`, `ecu_sched_set_presync_inj_auto` (guardado; o eTPU não tem pré-sincronismo), `ecu_sched_dwell_watchdog` (vazio: o eTPU limita o dwell), `ecu_sched_inj_watchdog` (retaguarda do prime) e os contadores `g_late_event_count`, `g_calibration_clamp_count` e `g_cycle_schedule_drop_count` (zero).
   - **No `main`:** `system_clock_ok` (real: resultado do `e83_clock_init`), `iwdg_kick`, `g_flash_write_faults` e `g_dbg_rev_limit_*`.
-  - **Stubs:** 57 funções de HAL no porte do `main` (50 depois do driver do CAN). Eram 62; entraram UART (7), `adc_idle_poll`, NVM adaptativa (3), `flex_fuel_init`, `ac_request_init`/`ac_request_poll` e `etb_driver_pins_safe_early`; saíram `system_clock_ok` e `chip_idcode` (agora no `sysinfo.c`) e as 18 de NVM (agora no `nvm_e83.cpp`).
+  - **Stubs:** 57 funções de HAL no porte do `main` (50 depois do driver do CAN, 43 depois do da UART). Eram 62; entraram UART (7), `adc_idle_poll`, NVM adaptativa (3), `flex_fuel_init`, `ac_request_init`/`ac_request_poll` e `etb_driver_pins_safe_early`; saíram `system_clock_ok` e `chip_idcode` (agora no `sysinfo.c`) e as 18 de NVM (agora no `nvm_e83.cpp`).
   - **Guarda:** o `link_openems.sh` reprova se o `main_e83.cpp` mencionar `stm32h562` (headers de registrador do STM32 compilariam sem `TARGET_STM32H562`). O `.init_array` continua vazio (o `link_openems.sh` confere; o log da NVM tem construtor `constexpr`); o `crt0.S` já o percorre.
   - **Tamanho:** Flash 200.308 B (9%), RAM 46.208 B (62% dos 72 KB fora a pilha), com a NVM inteira.
 - **Watchdog do núcleo e identificação do chip** (item 14, parte 1; compilado e linkado, **não executado no chip**):
