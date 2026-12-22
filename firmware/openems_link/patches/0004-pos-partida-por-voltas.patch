@@ -2,9 +2,9 @@
 +++ b/docs/fueling_system.md
 @@ -68,6 +68,8 @@
  
- Na saída da partida o pulso passa do de partida ao de marcha de um passo para o outro. Com `oem_crank_exit_blend_revs` (page0[448]) a diferença entre os dois é somada ao pulso de marcha e levada a zero nesse número de voltas; MAP e pedal continuam valendo, qualquer corte de combustível encerra a transição e STFT/LTFT esperam. Desligado por padrão (0 ou 0xFF). Sem calibração: pede motor.
+ Na saída da partida o pulso passa do de partida ao de marcha de um passo para o outro. Com `oem_crank_exit_blend_revs` (page0[448]) o pulso de marcha é multiplicado pela razão entre os dois, levada a 1,0 nesse número de voltas; MAP e pedal continuam valendo, qualquer corte de combustível encerra a transição e STFT/LTFT esperam. Desligado por padrão (0 ou 0xFF). Sem calibração: pede motor.
  
-+O enriquecimento pós-partida decai por tempo. Com `oem_afterstart_ref_rpm_div10` (page0[449], rpm ÷ 10) ele decai por voltas: a duração da tabela vira o número de voltas que daria nessa rotação, com teto de 4 vezes o tempo da tabela, e termina se o motor parar. Desligado por padrão (0 ou 0xFF). Sem calibração: pede motor.
++O enriquecimento pós-partida decai por tempo. Com `oem_afterstart_ref_rpm_div10` (page0[449], rpm ÷ 10) ele decai por voltas: a duração da tabela vira o número de voltas que daria nessa rotação, com teto de 4 vezes o tempo da tabela; com rpm zero (parada ou perda de sincronismo) as voltas não andam, e ele termina passado o tempo da tabela. Desligado por padrão (0 ou 0xFF). Sem calibração: pede motor.
 +
  ## Autoridade do LTFT
  
@@ -84,7 +84,7 @@
  
  // Item 5 (OEM): voltas desde o início do crank (×1000, integradas a cada passo) e a
  // condição de partida a quente, fixada na entrada do crank.
-@@ -166,20 +172,35 @@
+@@ -166,20 +172,38 @@
      return max_pw;
  }
  
@@ -105,8 +105,11 @@
 +        g_afterstart_last_ms = now_ms;
 +        done = g_afterstart_revs_x1000;
 +        total = g_afterstart_total_x1000;
-+        if (rpm_x10 == 0u || elapsed >= g_afterstart_duration_ms * kAfterstartMaxTimeFactor) {
-+            done = total;   // motor parado: as voltas não andariam mais
++        // rpm 0 é também uma perda breve de sincronismo: só encerra depois do tempo da tabela (motor parado,
++        // em que as voltas não andam mais).
++        if (elapsed >= g_afterstart_duration_ms * kAfterstartMaxTimeFactor ||
++            (rpm_x10 == 0u && elapsed >= g_afterstart_duration_ms)) {
++            done = total;
 +        }
 +    }
 +    if (done >= total) {
@@ -124,7 +127,7 @@
      return static_cast<uint16_t>(ems::engine::clamp_u32(mult, 256u, 512u));
  }
  
-@@ -431,8 +452,14 @@
+@@ -437,8 +461,14 @@
                  kAfterstartDurationMs,
                  static_cast<uint8_t>(sizeof(kAfterstartDurationMs) / sizeof(kAfterstartDurationMs[0])),
                  clt_x10);
@@ -170,7 +173,7 @@
  #include "test/harness.h"
  
  #include <cstdint>
-@@ -157,6 +159,77 @@
+@@ -157,6 +159,82 @@
      oem_cal_reset();
      quick_crank_reset();
  }
@@ -223,12 +226,17 @@
 +    }
 +    CHECK_TRUE(std::abs(capped - 3400) <= 3, "teto: 4 x o tempo da tabela");
 +
-+    // Parada no meio: encerra e não volta quando o giro reaparece.
++    // Perda breve de sincronismo (rpm 0 por um passo): continua.
 +    (void)afterstart_trace(90u, 9000u, 100);
 +    uint32_t now = 1000u + 500u + 2u + 200u;
-+    CHECK_EQ(quick_crank_update(now, 0u, true, 200, 10).fuel_mult_x256, 256u, "parado: encerrado");
-+    CHECK_FALSE(is_afterstart(), "malha e taper liberados");
-+    CHECK_EQ(quick_crank_update(now + 2u, 9000u, true, 200, 10).fuel_mult_x256, 256u, "não volta");
++    CHECK_TRUE(quick_crank_update(now, 0u, true, 200, 10).fuel_mult_x256 > 256u, "1 passo sem rpm: não encerra");
++    CHECK_TRUE(quick_crank_update(now + 2u, 9000u, true, 200, 10).fuel_mult_x256 > 256u, "e segue com o giro");
++    // Parada longa: encerra no tempo da tabela (1,7 s) e não volta.
++    for (uint32_t ms = 4u; ms <= 1400u; ms += 2u) { (void)quick_crank_update(now + ms, 0u, true, 200, 10); }
++    CHECK_TRUE(is_afterstart(), "parado há menos que o tempo da tabela");
++    for (uint32_t ms = 1402u; ms <= 1600u; ms += 2u) { (void)quick_crank_update(now + ms, 0u, true, 200, 10); }
++    CHECK_FALSE(is_afterstart(), "parado: malha e taper liberados");
++    CHECK_EQ(quick_crank_update(now + 1602u, 9000u, true, 200, 10).fuel_mult_x256, 256u, "não volta");
 +
 +    // Calibração: page0[449] ida e volta.
 +    oem_cal_reset();

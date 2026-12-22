@@ -8,7 +8,7 @@ suíte de host do próprio OpenEMS. O repositório original do OpenEMS não é a
   pegou (M1 da comparação com a MS42). Desligado por padrão (page0[446] e [447]).
 - `0002-clt-em-falha-estimada.patch`: com o sensor de água em falha, a CLT é estimada (última válida ou IAT, subindo até
   90 °C com o motor girando) em vez de 90 °C fixo (M14). Sempre ativo; só age em falha.
-- `0003-transicao-partida-marcha.patch`: na saída da partida, a diferença entre o pulso de partida e o de marcha vai a zero
+- `0003-transicao-partida-marcha.patch`: na saída da partida, a razão entre o pulso de partida e o de marcha vai a 1,0
   em N voltas (M2). Desligado por padrão (page0[448]).
 - `0004-pos-partida-por-voltas.patch`: o enriquecimento pós-partida decai por voltas em vez de tempo (M3, em parte).
   Desligado por padrão (page0[449]).

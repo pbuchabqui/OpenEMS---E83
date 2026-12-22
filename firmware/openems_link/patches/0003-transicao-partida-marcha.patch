@@ -4,7 +4,7 @@
  
  Depois de uma tentativa que recebeu combustível (prime entregue ou injeção de partida) e não pegou, o combustível do prime, sem o dead time, é multiplicado por `oem_repeat_prime_pct` (page0[446]) durante `oem_repeat_prime_window_s` (page0[447]), contados da parada, e as voltas do decaimento de partida continuam de onde pararam. Desligado por padrão (e com 0 ou 0xFF). O estado fica em RAM: um reset na partida volta ao prime inteiro. O prime é dado como entregue quando o agendador é chamado; se o backend o recusar, a redução vale mesmo assim. Sem calibração: pede motor.
  
-+Na saída da partida o pulso passa do de partida ao de marcha de um passo para o outro. Com `oem_crank_exit_blend_revs` (page0[448]) a diferença entre os dois é somada ao pulso de marcha e levada a zero nesse número de voltas; MAP e pedal continuam valendo, qualquer corte de combustível encerra a transição e STFT/LTFT esperam. Desligado por padrão (0 ou 0xFF). Sem calibração: pede motor.
++Na saída da partida o pulso passa do de partida ao de marcha de um passo para o outro. Com `oem_crank_exit_blend_revs` (page0[448]) o pulso de marcha é multiplicado pela razão entre os dois, levada a 1,0 nesse número de voltas; MAP e pedal continuam valendo, qualquer corte de combustível encerra a transição e STFT/LTFT esperam. Desligado por padrão (0 ou 0xFF). Sem calibração: pede motor.
 +
  ## Autoridade do LTFT
  
@@ -103,7 +103,7 @@
  bool oem_repeat_prime_enabled() noexcept;
  
 +// ── Transição partida → marcha ───────────────────────────────────────────────
-+// Voltas em que a diferença entre o pulso de partida e o de marcha é levada a zero. page0[448].
++// Voltas em que a razão entre o pulso de partida e o de marcha é levada a 1,0. page0[448].
 +// Desligado com 0 ou 0xFF (padrão).
 +extern uint8_t oem_crank_exit_blend_revs;
 +bool oem_crank_exit_blend_enabled() noexcept;
@@ -113,7 +113,7 @@
  uint16_t oem_crank_decay_factor_q8(uint32_t revs_x1000) noexcept;
 --- a/src/engine/quick_crank.cpp
 +++ b/src/engine/quick_crank.cpp
-@@ -256,7 +256,54 @@
+@@ -256,7 +256,60 @@
  // Flood-clear APP threshold (pct×10). 700 = 70% pedal/TPS during crank → cut fuel.
  uint16_t crank_flood_tps_x10 = 700u;
  
@@ -121,7 +121,9 @@
 +bool     g_blend_crank_valid = false;   // o passo anterior foi de partida e injetou
 +bool     g_blend_active = false;
 +uint32_t g_blend_crank_flow_us = 0u;
-+int32_t  g_blend_diff_us = 0;
++uint32_t g_blend_ratio_q16 = 65536u;   // partida ÷ marcha, medida na saída
++// Teto da razão: com o fluxo de marcha quase nulo na saída, ela não representa nada.
++constexpr uint32_t kBlendMaxRatioQ16 = 4u * 65536u;
 +uint32_t g_blend_revs_x1000 = 0u;
 +}  // namespace
 +
@@ -146,7 +148,8 @@
 +    if (g_blend_crank_valid) {
 +        g_blend_crank_valid = false;
 +        g_blend_active = true;
-+        g_blend_diff_us = static_cast<int32_t>(g_blend_crank_flow_us) - static_cast<int32_t>(flow_us);
++        const uint64_t ratio = (static_cast<uint64_t>(g_blend_crank_flow_us) << 16u) / flow_us;
++        g_blend_ratio_q16 = (ratio > kBlendMaxRatioQ16) ? kBlendMaxRatioQ16 : static_cast<uint32_t>(ratio);
 +        g_blend_revs_x1000 = 0u;
 +    } else if (g_blend_active) {
 +        // voltas×1000 = rpm_x10 × dt_ms / 600
@@ -157,10 +160,13 @@
 +        g_blend_active = false;
 +        return flow_us;
 +    }
-+    const int64_t out = static_cast<int64_t>(flow_us) +
-+                        (static_cast<int64_t>(g_blend_diff_us) * (total - g_blend_revs_x1000)) / total;
++    // A razão vai a 1,0 e multiplica o fluxo de marcha do momento: o enriquecimento relativo só diminui, mesmo
++    // com o MAP caindo.
++    const int64_t excess_q16 = static_cast<int64_t>(g_blend_ratio_q16) - 65536;
++    const int64_t ratio_q16 = 65536 + (excess_q16 * (total - g_blend_revs_x1000)) / total;
++    const uint64_t out = (static_cast<uint64_t>(flow_us) * static_cast<uint64_t>(ratio_q16) + 32768u) >> 16u;
 +    active = true;
-+    return (out <= 0) ? 0u : static_cast<uint32_t>(out);
++    return (out > 100000u) ? 100000u : static_cast<uint32_t>(out);
 +}
 +
  void quick_crank_reset() noexcept {
@@ -175,8 +181,8 @@
  void quick_crank_notify_fuel() noexcept;
  
 +/// Transição partida → marcha. Recebe o fluxo (sem dead time) de cada passo com injeção e, na saída da partida,
-+/// soma ao de marcha a diferença para o último de partida, zerada em oem_crank_exit_blend_revs voltas. Só a
-+/// diferença é guardada: MAP e pedal continuam valendo. Corte, parada, volta à partida ou fluxo nulo encerram.
++/// multiplica o de marcha pela razão partida/marcha, levada a 1,0 em oem_crank_exit_blend_revs voltas. Só a
++/// razão é guardada: MAP e pedal continuam valendo. Corte, parada, volta à partida ou fluxo nulo encerram.
 +/// Com a calibração desligada devolve flow_us. `active` diz se o fluxo devolvido leva a diferença.
 +uint32_t quick_crank_exit_blend(bool cranking, uint32_t rpm_x10, uint32_t flow_us, bool cut,
 +                                uint16_t dt_ms, bool& active) noexcept;
@@ -216,7 +222,7 @@
  #include "hal/adc.h"
  #include "test/fixtures.h"
  #include "engine/quick_crank.h"
-@@ -196,6 +198,155 @@
+@@ -196,6 +198,162 @@
      tables_restore();
      reset_all();
  }
@@ -260,14 +266,15 @@
 +        const double step_off = off.crank - off.run[0];
 +        CHECK_TRUE(step_off > 0.25 * off.crank, "desligada: há o degrau");
 +        CHECK_TRUE(std::fabs(on.run[0] - on.crank) < 2.0, "ligada: o 1º passo de marcha é o da partida");
-+        const double mid = (on.run[250] - off.run[250]) / step_off;
-+        CHECK_TRUE(mid > 0.42 && mid < 0.58, "na metade das voltas, metade da diferença");
++        [[maybe_unused]] const double mid = (on.run[250] - off.run[250]) / step_off;
++        if (!falls) { CHECK_TRUE(mid > 0.42 && mid < 0.58, "na metade das voltas, metade da diferença"); }
 +        bool bounded = true;
-+        for (int i = 1; i < 495; ++i) {
-+            const double d = on.run[i] - off.run[i];
-+            if (d <= 0.0 || d > on.run[i - 1] - off.run[i - 1] + 1.0) { bounded = false; }
++        // Em janelas de 25 passos: o pulso é quantizado em ticks e oscila alguns µs.
++        for (int i = 25; i < 495; i += 25) {
++            if (on.run[i] <= off.run[i] ||
++                on.run[i] / off.run[i] > on.run[i - 25] / off.run[i - 25] + 0.003) { bounded = false; }
 +        }
-+        CHECK_TRUE(bounded, "a diferença só diminui, sobre o pulso de marcha do momento");
++        CHECK_TRUE(bounded, "o enriquecimento relativo só diminui, mesmo com o MAP caindo");
 +        CHECK_TRUE(on.run[490] > off.run[490], "antes das N voltas ainda há diferença");
 +        CHECK_TRUE(on.run[505] == off.run[505] && on.run[999] == off.run[999], "depois: igual ao pulso de marcha");
 +    }
@@ -336,9 +343,15 @@
 +    blend(true, 2500u, 8000u);
 +    blend(true, 2500u, 8000u, true);
 +    CHECK_EQ(blend(false, 9000u, 5000u), 5000u, "corte na partida (flood): sem transição");
-+    CHECK_EQ(start(4000u, 6000u), 4000u, "marcha mais rica: a diferença é negativa");
++    CHECK_EQ(start(4000u, 6000u), 4000u, "marcha mais rica: razão menor que 1");
 +    CHECK_TRUE(on, "ativa");
-+    CHECK_EQ(blend(false, 9000u, 1000u), 0u, "diferença negativa não passa de zero");
++    CHECK_TRUE(blend(false, 9000u, 3000u) > 1900u && blend(false, 9000u, 3000u) < 2100u, "segue o MAP");
++    // Metade das 10 voltas: 900 rpm dão 0,03 volta por passo de 2 ms.
++    start(8000u, 5000u);
++    for (int i = 0; i < 166; ++i) { blend(false, 9000u, 5000u); }
++    const uint32_t half_way = blend(false, 9000u, 2000u);   // razão 1 + 0,6 × (1 − 0,501) = 1,299
++    CHECK_TRUE(half_way >= 2595u && half_way <= 2600u, "metade das voltas: metade do excesso, em proporção");
++    CHECK_EQ(start(8000u, 100u), 8000u > 400u ? 400u : 0u, "teto de 4x na razão");
 +
 +    // STFT espera a transição.
 +    auto first_trim_ms = [&](uint8_t revs) {
