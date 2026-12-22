@@ -1,0 +1,348 @@
+--- a/src/drv/sensors.h
++++ b/src/drv/sensors.h
+@@ -115,7 +115,11 @@
+ uint8_t get_sensor_health_status() noexcept;
+ 
+ inline constexpr uint16_t kFallbackMapBarX1000  = 1010u;
++// Teto da estimativa de CLT com o sensor em falha (ver sensors_tick_100ms).
+ inline constexpr int16_t  kFallbackCltDegcX10 = 900;
++// Taxa de aquecimento da estimativa com o motor girando: 0,1 °C a cada 6 ticks de 100 ms = 10 °C/min.
++// Escolha de projeto, NÃO calibrada: pede motor.
++inline constexpr uint8_t  kCltEstimateTicksPerStep = 6u;
+ inline constexpr int16_t  kFallbackIatDegcX10 = 250;
+ 
+ // ── Ganchos implementados pelo ENGINE (o DRV não inclui engine/) ──────────────
+--- a/src/drv/sensors.cpp
++++ b/src/drv/sensors.cpp
+@@ -154,6 +154,14 @@
+ // zero, a média subia aos poucos (CLT/IAT levavam 800 ms para chegar ao valor real) e a
+ // partida logo após o boot calculava prime e enriquecimento com uma temperatura falsa.
+ static bool g_slow100_seeded = false;
++// CLT: só amostras dentro da faixa entram na média (g_clt_seeded), para a ruim não contaminar a leitura antes de a
++// falha ser confirmada. Sem leitura utilizável, publica uma estimativa.
++static bool     g_clt_seeded = false;
++static bool     g_clt_have_good = false;
++static bool     g_clt_estimating = false;
++static int16_t  g_clt_last_good_x10 = 0;
++static int16_t  g_clt_estimate_x10 = 0;
++static uint8_t  g_clt_warm_ticks = 0u;
+ static bool g_slow50_seeded  = false;
+ static uint16_t g_fuel_buf[4] = {};
+ static uint8_t  g_fuel_pos    = 0u;
+@@ -230,6 +238,12 @@
+     g_maf_period_pos = 0u;
+     g_fast_sample_accum    = 0u;
+     g_slow100_seeded       = false;
++    g_clt_seeded           = false;
++    g_clt_have_good        = false;
++    g_clt_estimating       = false;
++    g_clt_last_good_x10    = 0;
++    g_clt_estimate_x10     = 0;
++    g_clt_warm_ticks       = 0u;
+     g_slow50_seeded        = false;
+     // g_bench_clt_iat NÃO é resetado aqui — é config de bancada, persiste por
+     // sensors_set_bench_clt_iat() até ser desligado explicitamente.
+@@ -897,6 +911,25 @@
+     return true;
+ }
+ 
++// CLT sem leitura utilizável. Base, fixada na entrada: a última CLT válida desta energização; sem nenhuma, a IAT da
++// amostra atual (o substituto da IAT se ela também falhou). Nos dois casos até kFallbackCltDegcX10, que mantém a
++// estimativa abaixo dos limiares de sobretemperatura. Com o motor girando sobe devagar até esse teto. Só em RAM:
++// depois de um reset recomeça pela IAT, mesmo com o motor quente.
++static int16_t clt_estimate_x10(int16_t iat_now_x10) noexcept {
++    if (!g_clt_estimating) {
++        g_clt_estimating = true;
++        g_clt_warm_ticks = 0u;
++        const int16_t base = g_clt_have_good ? g_clt_last_good_x10 : iat_now_x10;
++        g_clt_estimate_x10 = (base > ems::drv::kFallbackCltDegcX10) ? ems::drv::kFallbackCltDegcX10 : base;
++    } else if (g_clt_estimate_x10 < ems::drv::kFallbackCltDegcX10 && ems::drv::ckp_snapshot().rpm_x10 > 0u) {
++        if (++g_clt_warm_ticks >= ems::drv::kCltEstimateTicksPerStep) {
++            g_clt_warm_ticks = 0u;
++            ++g_clt_estimate_x10;
++        }
++    }
++    return g_clt_estimate_x10;
++}
++
+ // CLT/IAT e VBATT. APP/ETB saíram daqui: sensors_tick_pedal().
+ void sensors_tick_100ms() noexcept {
+     const uint16_t clt_raw = ems::hal::adc_secondary_read(ems::hal::AdcSecondaryChannel::CLT);
+@@ -904,10 +937,18 @@
+ 
+     if (!g_slow100_seeded) {
+         g_slow100_seeded = true;
+-        for (uint8_t i = 0u; i < 8u; ++i) { g_clt_buf[i] = clt_raw; g_iat_buf[i] = iat_raw; }
++        for (uint8_t i = 0u; i < 8u; ++i) { g_iat_buf[i] = iat_raw; }
++    }
++    const SensorRange& clt_range = g_fault[static_cast<uint8_t>(SensorId::CLT)].range;
++    const bool clt_in_range = clt_raw >= clt_range.min_raw && clt_raw <= clt_range.max_raw;
++    if (clt_in_range) {
++        if (!g_clt_seeded) {
++            g_clt_seeded = true;
++            for (uint8_t i = 0u; i < 8u; ++i) { g_clt_buf[i] = clt_raw; }
++        }
++        g_clt_buf[g_clt_pos] = clt_raw;
++        g_clt_pos = static_cast<uint8_t>((g_clt_pos + 1u) & 0x7u);
+     }
+-    g_clt_buf[g_clt_pos] = clt_raw;
+-    g_clt_pos = static_cast<uint8_t>((g_clt_pos + 1u) & 0x7u);
+ 
+     g_iat_buf[g_iat_pos] = iat_raw;
+     g_iat_pos = static_cast<uint8_t>((g_iat_pos + 1u) & 0x7u);
+@@ -917,6 +958,7 @@
+         // ALL faults para que não acionem limp mode (rev-cut a 3000 RPM).
+         for (auto& f : g_fault) { f.active = false; f.consecutive_bad = 0u; }
+         g_data_staging.fault_bits = 0u;
++        g_clt_estimating = false;
+         g_data_staging.clt_degc_x10 = g_bench_clt_x10;
+         g_data_staging.iat_degc_x10 = g_bench_iat_x10;
+     } else {
+@@ -926,9 +968,21 @@
+         const uint16_t clt_avg = avg_n(g_clt_buf, 8);
+         const uint16_t iat_avg = avg_n(g_iat_buf, 8);
+ 
+-        g_data_staging.clt_degc_x10 = g_fault[static_cast<uint8_t>(SensorId::CLT)].active
+-                              ? kFallbackCltDegcX10
+-                              : lut128(g_clt_table, clt_avg);
++        const bool clt_failed = g_fault[static_cast<uint8_t>(SensorId::CLT)].active;
++        if (clt_failed && !clt_in_range) { g_clt_seeded = false; }   // na cura, a média recomeça só com boas
++        if (!clt_failed && g_clt_seeded) {
++            // Sensor bom, ou amostra ruim ainda não confirmada (a média continua só com as boas).
++            g_clt_estimating = false;
++            g_clt_last_good_x10 = lut128(g_clt_table, clt_avg);
++            g_clt_have_good = true;
++            g_data_staging.clt_degc_x10 = g_clt_last_good_x10;
++        } else {
++            const SensorRange& iat_range = g_fault[static_cast<uint8_t>(SensorId::IAT)].range;
++            const bool iat_ok = !g_fault[static_cast<uint8_t>(SensorId::IAT)].active &&
++                                iat_raw >= iat_range.min_raw && iat_raw <= iat_range.max_raw;
++            g_data_staging.clt_degc_x10 =
++                clt_estimate_x10(iat_ok ? lut128(g_iat_table, iat_raw) : kFallbackIatDegcX10);
++        }
+         g_data_staging.iat_degc_x10 = g_fault[static_cast<uint8_t>(SensorId::IAT)].active
+                               ? kFallbackIatDegcX10
+                               : lut128(g_iat_table, iat_avg);
+--- a/test/test_sensors.cpp
++++ b/test/test_sensors.cpp
+@@ -124,6 +124,118 @@
+              "pressão de óleo correta já na 1ª leitura");
+ }
+ 
++namespace {
++// Tabela padrão: -40..150 °C linear no índice raw >> 5 (0..127).
++constexpr int16_t ntc_x10(uint16_t raw) { return static_cast<int16_t>(-400 + (1900 * (raw >> 5)) / 127); }
++void ntc_raws(uint16_t clt, uint16_t iat) {
++    ems::hal::adc_test_set_raw_secondary(ems::hal::AdcSecondaryChannel::CLT, clt);
++    ems::hal::adc_test_set_raw_secondary(ems::hal::AdcSecondaryChannel::IAT, iat);
++}
++int16_t clt_after(int ticks) {
++    for (int i = 0; i < ticks; ++i) { sensors_test_tick_100ms(); }
++    return sensors_get().clt_degc_x10;
++}
++void clt_boot(uint16_t clt, uint16_t iat) {
++    ckp_test_reset();
++    sensor_setup(); sensors_init();
++    ntc_raws(clt, iat);
++}
++}  // namespace
++
++void test_sensors_clt_fault_estimate(void) {
++    section("sensors: CLT em falha publica uma estimativa, não 90 °C fixo");
++    constexpr uint8_t kCltBit = 1u << static_cast<uint8_t>(SensorId::CLT);
++    constexpr uint16_t kOpen = 4095u, kShort = 0u, kColdIat = 800u, kHotIat = 3500u, kBadIat = 4095u;
++    constexpr uint16_t kWarm = 2600u, kBoiling = 3500u, kMild = 1600u;
++
++    // Desde a energização: IAT, já antes de a falha ser confirmada.
++    clt_boot(kOpen, kColdIat);
++    CHECK_EQ(clt_after(1), ntc_x10(kColdIat), "aberto: IAT já na 1ª amostra");
++    CHECK_EQ(sensors_get().fault_bits & kCltBit, 0u, "ainda sem falha confirmada");
++    CHECK_EQ(clt_after(5), ntc_x10(kColdIat), "confirmada: continua na IAT");
++    CHECK_TRUE((sensors_get().fault_bits & kCltBit) != 0u, "bit de falha como antes");
++    clt_boot(kShort, kColdIat);
++    CHECK_EQ(clt_after(5), ntc_x10(kColdIat), "em curto: IAT");
++    clt_boot(kOpen, kHotIat);
++    CHECK_EQ(clt_after(5), static_cast<int16_t>(900), "IAT quente: teto de 90 °C");
++    clt_boot(kOpen, kBadIat);
++    CHECK_EQ(clt_after(1), static_cast<int16_t>(250), "IAT também em falha: substituto dela");
++
++    // A base é fixada na entrada: a IAT mudando depois não a move.
++    clt_boot(kOpen, kColdIat);
++    clt_after(5);
++    ntc_raws(kOpen, kMild);
++    CHECK_EQ(clt_after(20), ntc_x10(kColdIat), "base fixa");
++
++    // Sobe só com o motor girando: 0,1 °C a cada 6 ticks, até 90 °C.
++    ntc_raws(kOpen, kColdIat);
++    CHECK_EQ(clt_after(600), ntc_x10(kColdIat), "parado não aquece");
++    ckp_reach_full_sync();
++    CHECK_TRUE(ckp_snapshot().rpm_x10 > 0u, "motor girando no teste");
++    CHECK_EQ(clt_after(600), static_cast<int16_t>(ntc_x10(kColdIat) + 100), "1 min girando: +10 °C");
++    CHECK_EQ(clt_after(8000), static_cast<int16_t>(900), "para no teto");
++    ckp_test_reset();
++    CHECK_EQ(clt_after(100), static_cast<int16_t>(900), "parou: mantém");
++
++    // Em marcha: a última leitura válida, sem contaminação pelas amostras ruins.
++    clt_boot(kWarm, kColdIat);
++    CHECK_EQ(clt_after(10), ntc_x10(kWarm), "sensor bom");
++    ntc_raws(kOpen, kColdIat);
++    for (int i = 0; i < 6; ++i) { CHECK_EQ(clt_after(1), ntc_x10(kWarm), "falha em marcha: fica na última válida"); }
++    // Cura: só amostras boas na média.
++    ntc_raws(kMild, kColdIat);
++    CHECK_EQ(clt_after(2), ntc_x10(kWarm), "antes da cura: estimativa");
++    CHECK_EQ(clt_after(1), ntc_x10(kMild), "curado: leitura real, sem resto das ruins");
++    // Amostra ruim isolada.
++    ntc_raws(kShort, kColdIat);
++    CHECK_EQ(clt_after(1), ntc_x10(kMild), "ruim isolada não muda o valor");
++    ntc_raws(kMild, kColdIat);
++    CHECK_EQ(clt_after(1), ntc_x10(kMild), "nem depois");
++    CHECK_EQ(sensors_get().fault_bits & kCltBit, 0u, "sem falha");
++    // Intermitente depois de confirmada.
++    ntc_raws(kOpen, kColdIat);
++    clt_after(4);
++    for (int i = 0; i < 4; ++i) {
++        ntc_raws(kWarm, kColdIat);
++        CHECK_EQ(clt_after(1), ntc_x10(kMild), "1 boa não devolve a leitura");
++        ntc_raws(kOpen, kColdIat);
++        CHECK_EQ(clt_after(1), ntc_x10(kMild), "segue na estimativa");
++    }
++    // 2ª falha depois de curar parte da leitura nova.
++    ntc_raws(kWarm, kColdIat);
++    clt_after(12);
++    ntc_raws(kOpen, kColdIat);
++    CHECK_EQ(clt_after(5), ntc_x10(kWarm), "2ª falha: última válida nova");
++
++    // Última leitura acima do crítico: a estimativa fica em 90 °C.
++    clt_boot(kBoiling, kColdIat);
++    CHECK_EQ(clt_after(10), ntc_x10(kBoiling), "sensor bom, fervendo");
++    ntc_raws(kOpen, kColdIat);
++    clt_after(5);
++    CHECK_EQ(sensors_get().clt_degc_x10, static_cast<int16_t>(900), "falha: limitada a 90 °C");
++
++    // Sensor bom: a média de 8 amostras é a de sempre.
++    clt_boot(1024u, kColdIat);
++    clt_after(8);
++    ntc_raws(2048u, kColdIat);
++    CHECK_EQ(clt_after(4), ntc_x10(1536u), "média de 4 + 4 amostras");
++
++    // Reinício do driver esquece a última válida.
++    clt_boot(kWarm, kColdIat);
++    clt_after(10);
++    clt_boot(kOpen, kColdIat);
++    CHECK_EQ(clt_after(5), ntc_x10(kColdIat), "após reinício: IAT");
++
++    // Modo de bancada ignora o sensor.
++    clt_boot(kOpen, kColdIat);
++    clt_after(5);
++    sensors_set_bench_clt_iat(true, 555, 222);
++    CHECK_EQ(clt_after(1), static_cast<int16_t>(555), "bancada: valor forçado");
++    sensors_set_bench_clt_iat(false, 0, 0);
++    sensor_setup(); sensors_init();
++    ckp_test_reset();
++}
++
+ void test_sensors_fault_cure_debounce(void) {
+     section("sensors (SEN-2): cura de falha analógica exige N amostras boas (debounce)");
+     using namespace ems::hal;
+--- a/test/test_engine_calc.cpp
++++ b/test/test_engine_calc.cpp
+@@ -23,6 +23,8 @@
+ #include "engine/cut_reason.h"
+ #include "engine/map_estimator.h"
+ #include "engine/oem_cal.h"
++#include "hal/adc.h"
++#include "test/fixtures.h"
+ #include "engine/quick_crank.h"
+ #include "engine/spark_skip.h"
+ #include "engine/table3d.h"
+@@ -158,6 +160,43 @@
+ 
+ }  // namespace
+ 
++void test_engine_calc_clt_fault_cold_start(void) {
++    section("engine_calc: CLT aberto a frio dá combustível e prime de motor frio");
++    tables_flat(60, 1000, 22);
++    uint32_t t = 1000u;
++    // Mesma partida com o valor de cada caso: devolve a PW em marcha de partida e a do prime.
++    auto crank = [&t](int16_t clt, uint32_t& prime) {
++        reset_all();
++        stopped(t);
++        quick_crank_set_prime_context(clt, 500u);
++        three_teeth();
++        prime = quick_crank_consume_prime();
++        EngineCalcOut out{};
++        for (int i = 0; i < 100; ++i) {
++            t += 2u;
++            EngineCalcIn in = input_at(t, 250u, 95u, 0u, ems::drv::SyncState::HALF_SYNC);
++            in.sensors.clt_degc_x10 = clt;
++            out = engine_calc_step(in);
++        }
++        return out.inj_pw_ticks;
++    };
++    sensor_setup();
++    ems::drv::sensors_init();
++    ems::hal::adc_test_set_raw_secondary(ems::hal::AdcSecondaryChannel::CLT, 4095u);
++    ems::hal::adc_test_set_raw_secondary(ems::hal::AdcSecondaryChannel::IAT, 800u);   // ~ -2,6 °C
++    ems::drv::sensors_test_tick_100ms();
++    const int16_t clt = ems::drv::sensors_get().clt_degc_x10;
++    uint32_t prime_cold = 0u, prime_warm = 0u;
++    const uint32_t pw_cold = crank(clt, prime_cold);
++    const uint32_t pw_warm = crank(900, prime_warm);
++    CHECK_TRUE(pw_cold > pw_warm + pw_warm / 4u, "partida: pulso bem maior que com 90 °C");
++    CHECK_TRUE(prime_cold > prime_warm, "prime maior que com 90 °C");
++    sensor_setup();
++    ems::drv::sensors_init();
++    tables_restore();
++    reset_all();
++}
++
+ void test_engine_calc_repeat_prime(void) {
+     section("engine_calc: a delivered prime or cranking fuel counts as an attempt (repeat prime)");
+     reset_all();
+--- a/test/suite_registry.h
++++ b/test/suite_registry.h
+@@ -50,6 +50,7 @@
+ void test_sensors_health_status(void);
+ void test_sensors_calibration(void);
+ void test_sensors_tick_100ms_clt_iat(void);
++void test_sensors_clt_fault_estimate(void);
+ void test_sensors_fault_cure_debounce(void);
+ void test_sensors_tick_pedal_publishes(void);
+ void test_sensors_bench_app_fixed(void);
+@@ -357,6 +358,7 @@
+ void test_engine_calc_advance_and_timing_light(void);
+ void test_engine_calc_cranking(void);
+ void test_engine_calc_repeat_prime(void);
++void test_engine_calc_clt_fault_cold_start(void);
+ void test_engine_calc_cuts(void);
+ void test_datalog_block_format(void);
+ void test_datalog_sequence_and_latency(void);
+--- a/test/run_all.cpp
++++ b/test/run_all.cpp
+@@ -76,6 +76,7 @@
+     test_sensors_health_status();
+     test_sensors_calibration();
+     test_sensors_tick_100ms_clt_iat();
++    test_sensors_clt_fault_estimate();
+     test_sensors_fault_cure_debounce();
+     test_sensors_tick_pedal_publishes();
+ test_sensors_bench_app_fixed();
+@@ -472,6 +473,7 @@
+     test_engine_calc_advance_and_timing_light();
+     test_engine_calc_cranking();
+     test_engine_calc_repeat_prime();
++    test_engine_calc_clt_fault_cold_start();
+     test_engine_calc_cuts();
+ 
+     printf("\n=== DATALOG (cartão SD, blocos brutos) ===");
+--- a/docs/bench_deferred_procedures.md
++++ b/docs/bench_deferred_procedures.md
+@@ -145,7 +145,7 @@
+ ## B4 — Confirmação do pull-up NTC e range de CLT/IAT (SEN-4)
+ 
+ **Item diferido:** o range raw fixo de CLT/IAT (100..3800/3900, `src/drv/sensors.cpp`) pode falhar
+-um NTC saudável a −40 °C (raw ≈3990 > 3800) → fallback 90 °C no arranque a frio. A reta default
++um NTC saudável a −40 °C (raw ≈3990 > 3800) → falha de CLT no arranque a frio (na E83, a CLT passa a ser estimada pela IAT). A reta default
+ pode estar invertida para NTC com pull-up. **Depende do divisor real da placa.**
+ 
+ **Material:** multímetro + fonte de temperatura (ou resistências simulando NTC) + setup base.

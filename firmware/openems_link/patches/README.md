@@ -6,5 +6,7 @@ suíte de host do próprio OpenEMS. O repositório original do OpenEMS não é a
 
 - `0001-partida-repetida-prime.patch`: prime reduzido e decaimento de partida continuado depois de uma tentativa que não
   pegou (M1 da comparação com a MS42). Desligado por padrão (page0[446] e [447]).
+- `0002-clt-em-falha-estimada.patch`: com o sensor de água em falha, a CLT é estimada (última válida ou IAT, subindo até
+  90 °C com o motor girando) em vez de 90 °C fixo (M14). Sempre ativo; só age em falha.
 
 Formato: `diff -u` com caminhos `a/` e `b/` (`patch -p1 -F0`).

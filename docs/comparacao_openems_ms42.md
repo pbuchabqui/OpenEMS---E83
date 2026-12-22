@@ -1,6 +1,6 @@
 # OpenEMS × MS42 (Funktionsrahmen): comparação de funcionamento e lacunas para a E83
 
-> **Status:** versão enxuta para repo público (sem fórmulas nem calibração do FR). Levantamento feito em 2026-12-21 a partir da leitura do texto, com uma segunda passada no mesmo dia: sincronismo, variáveis de sistema, apontadores e reconferência, no código e no FR, de M1–M10, M12 e A3 (M11 e M13 não foram reabertas). Nada foi medido em motor. Das lacunas, A1, A4, A7 e M1 estão implementadas (testadas no host, não no chip; a M1 vem desligada).
+> **Status:** versão enxuta para repo público (sem fórmulas nem calibração do FR). Levantamento feito em 2026-12-21 a partir da leitura do texto, com uma segunda passada no mesmo dia: sincronismo, variáveis de sistema, apontadores e reconferência, no código e no FR, de M1–M10, M12 e A3 (M11 e M13 não foram reabertas). Nada foi medido em motor. Das lacunas, A1, A4, A7, M1 e M14 estão implementadas (testadas no host, não no chip; a M1 vem desligada).
 
 ## O que foi comparado
 
@@ -212,7 +212,7 @@ Não vale para a E83, mas vale para o OpenEMS no STM32: a falha não tem limite 
 |---|---|---|---|
 | Gradiente de rotação `N_GRD`, por segmento (1.1.4), usado em várias funções | Não há uma variável geral: o controle de tração (`engine/torque_manager.cpp:206`) e o anti-surge (`calc_driveline_retard_x10`) calculam cada um a sua | É o que falta à saída do corte (M8) | Ver M8 |
 | `TCO` e `TIA` com rejeição de salto implausível (1.5.1, 1.6) | Média de amostras e falha por 3 leituras fora de faixa (`drv/sensors.cpp:333`); sem limite de variação | Um salto dentro da faixa passa pela média | Baixa · [motor OpenEMS] |
-| Valor substituto com sensor em falha (o FR remete ao capítulo de diagnóstico, que não está neste documento: **valores não comparados**) | CLT em falha vira 90 °C, com limp; IAT vira 25 °C, sem limp (`drv/sensors.cpp:929`, `drv/sensors.h:118`, `engine/engine_calc.cpp:266`) | **Lacuna nova (M14).** Sensor de CLT aberto com o motor frio faz a partida usar o multiplicador de motor quente: pode não pegar. Um substituto pela IAT ou um valor frio na partida evitaria | Média · [motor OpenEMS] |
+| Valor substituto com sensor em falha (o FR remete ao capítulo de diagnóstico, que não está neste documento: **valores não comparados**) | CLT em falha virava 90 °C fixo, com limp; IAT vira 25 °C, sem limp (`drv/sensors.cpp:929`, `drv/sensors.h:118`, `engine/engine_calc.cpp:266`) | **Feito na E83 por patch (M14):** a CLT passa a ser estimada. Parte da última leitura válida ou, sem nenhuma, da IAT, até 90 °C; sobe 10 °C por minuto com o motor girando (`firmware/openems_link/patches/0002-clt-em-falha-estimada.patch`). Taxa não calibrada. Antes, um sensor aberto com o motor frio dava partida com o multiplicador de motor quente | Feito, testado no host · [motor OpenEMS] |
 | `TCO_ST` e `TIA_ST`, temperaturas na partida (1.5.2, 1.6.1) | Ausentes | Entram em M3 e M4 | Ver M3/M4 |
 | Rotação alvo da lenta `N_SP_IS` (1.1.2): CLT, A/C, marcha engatada, aquecimento do catalisador, com limite de variação | Só curva por CLT (`auxiliaries_idle_target_rpm_x10`, `engine/engine_calc.cpp:521`); o A/C soma ar, não rotação | Sem alvo por A/C ou marcha. Faz par com M7 | Baixa · [motor OpenEMS] |
 | Adaptação do batente fechado da borboleta `TPS_AD_MMV_IS` (1.3.1), contínua | Autocalibração dos dois batentes da ETB a cada energização (`engine/etb_autocal.cpp`) | Cobre a borboleta. Não há aprendizado do zero do pedal | — |
@@ -263,9 +263,10 @@ Não vale para a E83, mas vale para o OpenEMS no STM32: a falha não tem limite 
 | M11 | Corrigir os rótulos "MS42 §" errados e o `TI_PUR` trocado (§0) | §0 | Baixa (higiene) |
 | M12 | Multispark só na partida e a frio (MS42 `LV_ES`/`LV_ST` + `C_TCO_MAX_MPL`). Hoje fica ativo na lenta; calibração imediata: `mspark_max_rpm_x10` | §2 | Média |
 | M13 | Proteção do catalisador `TI_COP` (e o modelo de temperatura de escape), CAT-purge, limite com veículo parado | §3, §4, §8, §10C | Baixa |
-| M14 | **Nova.** Substituto de CLT em falha que não impeça a partida a frio | §10B | Média |
+| M14 | ~~Substituto de CLT em falha que impedia a partida a frio~~. **Feito por patch:** CLT estimada | §10B | Feita |
 | M15 | **Nova.** Modo de emergência pelo came com o virabrequim em falha | §10A | Baixa |
 | M16 | **Nova.** O corte por pedal no fundo só vale depois de o laço ver rpm; o prime pode sair antes, com o pedal no fundo | §1 | Média |
+| M17 | **Nova.** STFT/LTFT e X-τ continuam aprendendo com a CLT em falha, sobre uma temperatura que não é medida | §5, §10B | Baixa |
 
 **Onde o OpenEMS é igual ou melhor:**
 - tempo morto, ΔP e pulso pequeno;
