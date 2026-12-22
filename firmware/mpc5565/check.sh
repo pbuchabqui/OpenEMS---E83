@@ -243,7 +243,7 @@ objs="$OUT/crt0.o"
 "$CC" $ARCH -std=c99 -Wall -Wextra -Werror -fno-builtin -fno-tree-loop-distribute-patterns -c rt.c -o "$E/rt.o" \
     || bad "rt.c nao compila"
 objs="$objs $E/rt.o"
-for n in clock flash_biu intc timebase watchdog sysinfo flash_nvm; do
+for n in clock flash_biu intc timebase watchdog sysinfo flash_nvm uart; do
     "$CC" $ARCH -std=c99 -Wall -Wextra -Werror -I. -DE83_XTAL_HZ=$XTAL_CHECK -c $n.c -o "$E/$n.o" || bad "$n.c nao compila"
     objs="$objs $E/$n.o"
 done

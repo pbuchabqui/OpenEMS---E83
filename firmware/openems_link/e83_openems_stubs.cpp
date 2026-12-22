@@ -93,6 +93,7 @@ bool sd_write_start(uint32_t, const uint8_t*) noexcept E83_STUB
 SdOpStatus sd_op_status() noexcept E83_STUB
 void sd_op_ack() noexcept E83_STUB
 
+#ifndef E83_PINOUT_CONFIRMADO
 void uart0_init(uint32_t) noexcept E83_STUB
 void uart0_poll_rx(uint16_t) noexcept E83_STUB
 void uart0_enable_rx() noexcept E83_STUB
@@ -100,6 +101,7 @@ bool uart0_rx_pop(uint8_t&) noexcept E83_STUB
 bool uart0_tx_push(uint8_t) noexcept E83_STUB
 void uart0_tx_poll_nb(uint16_t) noexcept E83_STUB
 uint16_t uart0_tx_free() noexcept E83_STUB
+#endif  /* E83_PINOUT_CONFIRMADO: o driver real em firmware/mpc5565/uart.c entra no link */
 
 void tim4_pwm_init(uint32_t) E83_STUB
 void tim4_set_duty(uint8_t, uint16_t) noexcept E83_STUB

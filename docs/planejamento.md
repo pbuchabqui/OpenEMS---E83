@@ -27,8 +27,8 @@ Este arquivo só aponta para ele e lista o estado. Não copie decisões para cá
 
 ## Próximo no firmware
 
-- UART (eSCI) para o `hal/uart.h`.
-- SIU, eQADC, PWM e ETB após a matriz de pinos.
+- UART (eSCI) implementado em `firmware/mpc5565/uart.{c,h}` (ring buffers RX/TX, baud rate configurável, ISR do eSCI); entra no link so com `E83_PINOUT_CONFIRMADO=1` (gate de pinagem, igual ao CAN). Antes disso, os stubs de `e83_openems_stubs.cpp` satisfazem a chamada e reiniciam o chip se alcançados.
+- SIU, eQADC, PWM e ETB apos a matriz de pinos.
 
 ---
 

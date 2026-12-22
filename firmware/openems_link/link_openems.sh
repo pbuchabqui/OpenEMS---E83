@@ -150,6 +150,15 @@ fora_can=$("$OBJDUMP" -d -M raw "$OUT/obj/can_e83_on.o" \
                             if (m == "sync" && $2 ~ /^7c 00 04 ac/) m = "msync"; print m }' | sort -u \
     | comm -23 - <(grep -v '^#' "$MPC/e200z6_mnemonics.txt" | sort -u) | tr '\n' ' ')
 [ -z "$fora_can" ] || bad "can_e83.cpp (pads ligados): mnemonicos fora do e200z6: $fora_can"
+
+# Driver UART (eSCI) da E83: entra no link so com o pinout confirmado (caso
+# contrario os stubs de e83_openems_stubs.cpp satisfazem a chamada e reiniciam).
+uart_obj=""
+if [ "${E83_PINOUT_CONFIRMADO:-0}" = "1" ]; then
+    "$CXX" $CXXFL -Werror -I$MPC -DE83_XTAL_HZ=$XTAL -c "$MPC/uart.c" -o "$OUT/obj/uart.o" \
+        || bad "uart.c nao compila para o alvo: $(grep -m3 error "$OUT/obj/uart.err" | tr '\n' ' ')"
+    uart_obj="$OUT/obj/uart.o"
+fi
 if command -v qemu-ppc > /dev/null; then
     "$CXX" -static -std=c++17 -O2 -Wall -Wextra -Werror -I$PORT -I$OE/src "$PORT/test_nvm_log.cpp" "$PORT/nvm_log.cpp" \
         -o "$OUT/t_nvm_ppc" && qemu-ppc "$OUT/t_nvm_ppc" 17 | tail -1 && [ "${PIPESTATUS[0]}" = 0 ] \
@@ -174,7 +183,7 @@ grep -qi 'stm32h562' "$MAIN" && bad "main_e83.cpp menciona stm32h562"
     -T "$MPC/mpc5565_e83.ld" -Wl,--no-undefined -Wl,-Map,"$OUT/e83_openems.map" \
     "$OUT/obj/crt0.o" "$OUT/obj/rt.o" "$OUT/obj/clock.o" "$OUT/obj/flash_biu.o" "$OUT/obj/intc.o" "$OUT/obj/timebase.o" \
     "$OUT/obj/watchdog.o" "$OUT/obj/sysinfo.o" "$OUT/obj/flash_nvm.o" "$OUT/obj/nvm_log.o" "$OUT/obj/nvm_e83.o" "$OUT/obj/can_e83.o" \
-    "$E"/etpu_*.o "$OUT/obj/main.o" "$OUT/obj/etpu_port.o" "$OUT/obj/stubs.o" $objs -lgcc -o "$OUT/e83_openems.elf" 2> "$OUT/link.err" \
+    "$E"/etpu_*.o "$OUT/obj/main.o" "$OUT/obj/etpu_port.o" "$OUT/obj/stubs.o" $uart_obj $objs -lgcc -o "$OUT/e83_openems.elf" 2> "$OUT/link.err" \
     || { bad "link: $(grep -m5 -E 'error|undefined|ASSERT|orphan|overflow' "$OUT/link.err" | tr '\n' ' ')"; exit 1; }
 
 u=$("$NM" -u "$OUT/e83_openems.elf"); [ -z "$u" ] || bad "indefinidos: $u"
