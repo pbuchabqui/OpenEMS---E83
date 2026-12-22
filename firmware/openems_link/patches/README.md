@@ -18,5 +18,7 @@ suíte de host do próprio OpenEMS. O repositório original do OpenEMS não é a
   último dos três sensores volta. Sempre ativo.
 - `0007-iat-amostra-fora-de-faixa.patch`: amostra de IAT fora de faixa não entra na média; sem leitura boa publica o substituto de
   25 °C. Sempre ativo.
+- `0008-pedal-no-fundo-bloqueia-prime.patch`: com o pedal no limiar de desafogar, o prime é descartado mesmo antes de haver rpm
+  (M16). O corte da injeção normal continua só na partida. Sempre ativo.
 
 Formato: `diff -u` com caminhos `a/` e `b/` (`patch -p1 -F0`).

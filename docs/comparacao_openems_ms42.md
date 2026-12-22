@@ -1,6 +1,6 @@
 # OpenEMS × MS42 (Funktionsrahmen): comparação de funcionamento e lacunas para a E83
 
-> **Status:** versão enxuta para repo público (sem fórmulas nem calibração do FR). Levantamento feito em 2026-12-21 a partir da leitura do texto, com uma segunda passada no mesmo dia: sincronismo, variáveis de sistema, apontadores e reconferência, no código e no FR, de M1–M10, M12 e A3 (M11 e M13 não foram reabertas). Nada foi medido em motor. Das lacunas, A1, A4, A7, M1, M2, M14, M17, M18 e parte da M3 estão implementadas (testadas no host, não no chip; a M1, a M2 e a M3 vêm desligadas).
+> **Status:** versão enxuta para repo público (sem fórmulas nem calibração do FR). Levantamento feito em 2026-12-21 a partir da leitura do texto, com uma segunda passada no mesmo dia: sincronismo, variáveis de sistema, apontadores e reconferência, no código e no FR, de M1–M10, M12 e A3 (M11 e M13 não foram reabertas). Nada foi medido em motor. Das lacunas, A1, A4, A7, M1, M2, M14, M16, M17, M18 e parte da M3 estão implementadas (testadas no host, não no chip; a M1, a M2 e a M3 vêm desligadas).
 
 ## O que foi comparado
 
@@ -265,7 +265,7 @@ Não vale para a E83, mas vale para o OpenEMS no STM32: a falha não tem limite 
 | M13 | Proteção do catalisador `TI_COP` (e o modelo de temperatura de escape), CAT-purge, limite com veículo parado | §3, §4, §8, §10C | Baixa |
 | M14 | ~~Substituto de CLT em falha que impedia a partida a frio~~. **Feito por patch:** CLT estimada | §10B | Feita |
 | M15 | **Nova.** Modo de emergência pelo came com o virabrequim em falha | §10A | Baixa |
-| M16 | **Nova.** O corte por pedal no fundo só vale depois de o laço ver rpm; o prime pode sair antes, com o pedal no fundo | §1 | Média |
+| M16 | ~~O corte por pedal no fundo só valia depois de o laço ver rpm, e o prime saía antes, com o pedal no fundo~~. **Feito por patch (0008):** o prime é descartado pelo pedal, sem exigir rpm; soltar o pedal não o devolve na mesma tentativa. Limite: com o pedal em falha a leitura vale 0 e o bloqueio não atua | §1 | Feita |
 | M17 | ~~LTFT e X-τ aprendiam com a CLT em falha~~. **Feito por patch (0005):** LTFT, LEARN e X-τ bloqueados; o STFT segue e é zerado quando o sensor volta. Limite: os DTCs de mistura pobre/rica ainda podem aparecer como consequência do sensor | §5, §10B | Feita |
 | M18 | ~~LTFT, LEARN e X-τ aprendiam com MAP ou IAT em falha~~. **Feito por patch (0006):** mesmo bloqueio da M17; o STFT segue e é zerado quando o último sensor em falha volta. Limites: o MAP é amostrado várias vezes por volta e a falha de faixa cura com 3 amostras boas (a marcada por ADC indisponível, já na primeira), então mau contato pode zerar o STFT com frequência. A média da IAT passou a descartar amostra fora de faixa (patch 0007); mau contato que não junta 3 ruins seguidas continua sem DTC, e leitura errada dentro da faixa ainda entra | §5, §10B | Feita |
 | M19 | **Nova.** Com MAP em falha, o aprendizado de detonação continua e escolhe a célula pela pressão estimada (`knock_set_operating_point`). Hoje dormente: exige `oem_knock_learn_rate` diferente de 0 e o hardware de detonação | §10B | Baixa |

@@ -1,0 +1,124 @@
+--- a/src/engine/quick_crank.cpp
++++ b/src/engine/quick_crank.cpp
+@@ -529,10 +529,7 @@
+     return g_afterstart_active;
+ }
+ 
+-bool crank_flood_clear_active(uint16_t app_pct_x10) noexcept {
+-    if (!g_prev_cranking) {
+-        return false;
+-    }
++bool crank_flood_pedal(uint16_t app_pct_x10) noexcept {
+     uint16_t thr = crank_flood_tps_x10;
+     if (thr < 200u) {
+         thr = 200u;  // never below 20% — avoid noise trips
+@@ -543,4 +540,8 @@
+     return app_pct_x10 >= thr;
+ }
+ 
++bool crank_flood_clear_active(uint16_t app_pct_x10) noexcept {
++    return g_prev_cranking && crank_flood_pedal(app_pct_x10);
++}
++
+ }  // namespace ems::engine
+--- a/src/engine/quick_crank.h
++++ b/src/engine/quick_crank.h
+@@ -73,9 +73,13 @@
+ bool is_afterstart() noexcept;
+ 
+ /// True when cranking and APP is at/above flood-clear threshold (default 70%).
+-/// Used to cut scheduled fuel and suppress prime while clearing a flood.
++/// Used to cut scheduled fuel while clearing a flood.
+ bool crank_flood_clear_active(uint16_t app_pct_x10) noexcept;
+ 
++/// Only the pedal threshold, without requiring cranking. For the prime, which is requested on the first teeth,
++/// before there is rpm. Never use it to cut running fuel.
++bool crank_flood_pedal(uint16_t app_pct_x10) noexcept;
++
+ /// Flood-clear APP threshold (pct×10). Default 700 = 70%.
+ extern uint16_t crank_flood_tps_x10;
+ 
+--- a/src/engine/engine_calc.cpp
++++ b/src/engine/engine_calc.cpp
+@@ -641,11 +641,11 @@
+     }
+     s_out.map_fused_x100 = map_bar_x100;
+ 
+-    // Prime one-shot: suppressed on flood-clear, fuel-protect (MAP/oil/rail/
++    // Prime one-shot: suppressed on a floored pedal (no rpm needed: it fires before "cranking"), fuel-protect (MAP/oil/rail/
+     // overtemp/diag/rev limp), and whenever inj mask already locks all cyls.
+     // force_output also honors the mask (defense in depth vs bypass).
+     const bool prime_blocked =
+-        flood_clear || fuel_protect_cut || half_fuel_lockout ||
++        crank_flood_pedal(sensors.app_pct_x10) || fuel_protect_cut || half_fuel_lockout ||
+         g_rev_limit_active;
+     const uint32_t prime_pw = prime_blocked
+         ? 0u
+--- a/test/test_engine_calc.cpp
++++ b/test/test_engine_calc.cpp
+@@ -543,6 +543,45 @@
+     quick_crank_reset();
+ }
+ 
++void test_engine_calc_flood_blocks_prime(void) {
++    section("engine_calc: pedal no fundo bloqueia o prime antes de haver rpm");
++    reset_all();
++    oem_cal_reset();
++    oem_repeat_prime_pct = 50u;                       // prime entregue reduz o seguinte: é o que se observa
++    oem_repeat_prime_window_s = 10u;
++    tables_flat(60, 1000, 22);
++    uint32_t t = 1000u;
++    const uint32_t full = next_prime(t);
++    auto step = [&t](uint16_t app_x10) {              // sem sync: rpm 0
++        EngineCalcIn in = input_at(t += 2u, 200u, 95u, app_x10, ems::drv::SyncState::WAIT_GAP);
++        in.snap.rpm_x10 = 0u;
++        engine_calc_step(in);
++    };
++    auto attempt = [&](uint16_t app_first, uint16_t app_then) {
++        quick_crank_reset();
++        engine_calc_reset();
++        stopped(t);
++        three_teeth();
++        step(app_first);
++        step(app_then);
++        return next_prime(t);
++    };
++    CHECK_TRUE(attempt(0u, 0u) < full, "controle: pedal solto, prime entregue");
++    CHECK_EQ(attempt(1000u, 1000u), full, "pedal no fundo: sem prime, e o próximo é inteiro (M1)");
++    CHECK_EQ(attempt(1000u, 0u), full, "pedal solto depois: o prime descartado não volta");
++    CHECK_TRUE(attempt(699u, 699u) < full, "69,9%: abaixo do limiar");
++    CHECK_EQ(attempt(700u, 700u), full, "70%: no limiar");
++
++    // Fora da partida o pedal no fundo não corta a injeção.
++    quick_crank_reset();
++    engine_calc_reset();
++    CHECK_TRUE(run(t, 0.2, 3000u, 95u, 1000u).net_pw_us > 0u, "em marcha, pedal no fundo: injeta");
++
++    tables_restore();
++    oem_cal_reset();
++    quick_crank_reset();
++}
++
+ void test_engine_calc_pw_matches_physics(void) {
+     section("engine_calc: injector pulse at the scheduler = physics (idle / part / full load)");
+     struct Pt { uint32_t rpm; uint16_t map_kpa; uint8_t ve; uint16_t app; };
+--- a/test/suite_registry.h
++++ b/test/suite_registry.h
+@@ -360,6 +360,7 @@
+ void test_engine_calc_advance_and_timing_light(void);
+ void test_engine_calc_cranking(void);
+ void test_engine_calc_repeat_prime(void);
++void test_engine_calc_flood_blocks_prime(void);
+ void test_engine_calc_clt_fault_no_learning(void);
+ void test_engine_calc_crank_exit_blend(void);
+ void test_engine_calc_clt_fault_cold_start(void);
+--- a/test/run_all.cpp
++++ b/test/run_all.cpp
+@@ -475,6 +475,7 @@
+     test_engine_calc_advance_and_timing_light();
+     test_engine_calc_cranking();
+     test_engine_calc_repeat_prime();
++    test_engine_calc_flood_blocks_prime();
+     test_engine_calc_clt_fault_no_learning();
+     test_engine_calc_crank_exit_blend();
+     test_engine_calc_clt_fault_cold_start();
