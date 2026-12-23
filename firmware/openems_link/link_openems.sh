@@ -262,6 +262,7 @@ done
 
 # O simulador da falha de ignicao nao roda aqui (lento); so se confere que ainda compila.
 BUILD_DIR="$(dirname "$OUT")" bash "$HERE/sim_misfire/run.sh" --compila || bad "sim_misfire nao compila"
+BUILD_DIR="$(dirname "$OUT")" bash "$HERE/sim_corte/run.sh" --compila || bad "sim_corte nao compila"
 # Nada alem do crt0 (vetores de excecao e retorno do main) pode chegar ao e83_trap: ja houve HAL que reiniciava o chip.
 trappers=$("$OBJDUMP" -dC "$OUT/e83_openems.elf" \
     | awk '/^[0-9a-f]+ <.*>:$/{fn=$2} /[[:space:]]b[a-z+-]*[[:space:]].*<e83_trap(\+0x[0-9a-f]+)?>/{print fn}' | sort -u)
