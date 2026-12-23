@@ -15,7 +15,10 @@
 #      FLASH_BIUCR fica na SRAM, e chamada por bctrl e nao le memoria; etpu_init.c reprova clock diferente
 #      de 80 MHz; os headers compilam em C++17 com extern "C";
 #   8. INTC e base de tempo: tabela de ISRs no inicio da SRAM com a imagem em e83_trap; IVOR10 no e83_dec_isr,
-#      que limpa TSR[DIS] antes do C e nao toca no INTC; e83_tick_isr forte no link completo.
+#      que limpa TSR[DIS] antes do C e nao toca no INTC; e83_tick_isr forte no link completo;
+#   9. imagem de bancada (build_bancada.sh, com a serial ligada e desligada): _start no endereco de carga, nada
+#      fora da SRAM, tamanho multiplo de 128, ECC so do fim da imagem ao fim da SRAM, sem driver de Flash nem eTPU;
+#      teste de host do relatorio e da serial por espera.
 # Requer powerpc-linux-gnu-gcc-13 (ou CC_PPC). Sem ele, FALHA (um verde sem verificar nada nao vale).
 set -u
 cd "$(dirname "$0")"
@@ -310,6 +313,40 @@ if "$CC" $ARCH -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none -Wl,-
 else
     bad "link do crt0 + eTPU: $(grep -m3 -E 'error|undefined' "$E/link.err" | tr '\n' ' ')"
 fi
+
+# 9. Imagem de bancada (SRAM). 8 MHz so para compilar.
+for p in 0 1; do
+    cc -std=c99 -Wall -Wextra -Werror -DE83_HOST_TEST -DE83_UART_PADS_VERIFIED=$p -I. bancada.c test_bancada.c \
+        -o "$OUT/test_bancada_$p" && "$OUT/test_bancada_$p" || bad "test_bancada com pads=$p"
+    B="$OUT/bancada_$p/bancada"
+    if ! E83_XTAL_HZ=$XTAL_CHECK UART_PADS=$p BUILD_DIR="$OUT/bancada_$p" ./build_bancada.sh > "$OUT/bancada_$p.log" 2>&1; then
+        bad "build_bancada.sh (pads=$p): $(grep -m3 -E 'error|assert' "$OUT/bancada_$p.log" | tr '\n' ' ')"
+        continue
+    fi
+    elf="$B/e83_bancada.elf"
+    symb() { "$NM" "$elf" | awk -v s="$1" '$3 == s { print $1 }'; }
+    [ "$(symb _start)" = 40000000 ] || bad "bancada: _start = $(symb _start), o BAM salta para 0x40000000"
+    out_ram=$("$OBJDUMP" -h "$elf" | awk '$2 ~ /^\./ { n = $2; a = $4; getline; if (/ALLOC/ && a !~ /^400[01]/) print n }')
+    [ -z "$out_ram" ] || bad "bancada: secoes fora da SRAM: $out_ram"
+    n=$(stat -c %s "$B/e83_bancada.bin")
+    [ $((n % 128)) -eq 0 ] && [ "$n" -le 16384 ] || bad "bancada: .bin com $n bytes (multiplo de 128, ate 16384)"
+    [ $((16#$(symb __ecc_start))) -eq $((0x40000000 + n)) ] || bad "bancada: __ecc_start nao e o fim do .bin"
+    [ $((16#$(symb __ecc_end))) -eq $((0x40000000 + 80 * 1024)) ] || bad "bancada: __ecc_end nao e o fim da SRAM"
+    # Os limites que o laco de ECC carrega de fato (primeiros lis/addi de r11 e r12 em _start).
+    bounds=$("$OBJDUMP" -d -M raw --no-show-raw-insn "$elf" | awk -F'\t' '
+        /<_start>:/ { p = 1; next }
+        p && NF >= 2 { split($2, a, " "); split(a[2], o, ",")
+            if (a[1] == "addis" && (o[1] == "r11" || o[1] == "r12") && !(o[1] in hi)) hi[o[1]] = o[3]
+            if (a[1] == "addi" && o[1] == o[2] && (o[1] in hi) && !(o[1] in v)) v[o[1]] = hi[o[1]] * 65536 + o[3]
+            if (a[1] == "stmw") { printf "%.0f %.0f", v["r11"], v["r12"]; exit } }')
+    [ "$bounds" = "$((0x40000000 + n)) $((0x40000000 + 80 * 1024))" ] \
+        || bad "bancada: laco de ECC com limites '$bounds' (inicio dentro da imagem apagaria o programa)"
+    bad_syms=$("$NM" "$elf" | awk '$3 ~ /^(e83_nvm_port|e83_flash|fs_etpu|e83_etpu|e83_rchw)/ { print $3 }')
+    [ -z "$bad_syms" ] || bad "bancada: codigo que nao devia estar na imagem: $bad_syms"
+    [ -z "$("$NM" -u "$elf")" ] || bad "bancada: simbolos indefinidos"
+    audit "$elf" "$OUT/mnem_bancada_$p.txt"
+    echo "check: bancada (pads=$p): $n B na SRAM; $B/e83_bancada.bin"
+done
 
 [ "$fail" = 0 ] && echo "check: OK (estatico; nao executado no chip)"
 exit $fail

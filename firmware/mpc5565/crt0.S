@@ -4,7 +4,11 @@
  * MPC5565 Reference Manual Rev. 1.0 (RM) e o e200z6 PowerPC Core Reference Manual Rev. 0 (CORE).
  * NAO executado em chip: a verificacao e estatica (firmware/mpc5565/check.sh).
  *
- * So o boot pela Flash interna (BOOTCFG = 00). O BAM le o RCHW no inicio do bloco 0 e salta para o endereco
+ * -DE83_RAM_BOOT: variante de bancada carregada na SRAM pelo boot serial do BAM (mpc5565_e83_ram.ld). Sem RCHW, e a
+ * ECC e inicializada so DEPOIS da imagem (o BAM ja a escreveu em doublewords; limpar a SRAM inteira apagaria o
+ * proprio programa).
+ *
+ * Sem a macro, so o boot pela Flash interna (BOOTCFG = 00). O BAM le o RCHW no inicio do bloco 0 e salta para o endereco
  * gravado na palavra seguinte (RM Tabela 4-4), com a TLB padrao ja montada em Book E porque RCHW[VLE] = 0
  * (Bridge B I/G, Flash, EBI, SRAM I, Bridge A I/G). Esta sequencia NAO reescreve a TLB.
  *
@@ -31,12 +35,14 @@
  */
 #include "boot_defs.h"
 
+#ifndef E83_RAM_BOOT
     .section .rchw, "a"
     .globl  e83_rchw
 e83_rchw:
     .short  RCHW_VALUE              /* RM Fig. 4-3: WTE=0, PS0=0, VLE=0, BOOTID=0x5A */
     .short  0
     .long   _start                  /* RM Tabela 4-4: vetor de reset na palavra seguinte ao RCHW */
+#endif
 
     .section .text.boot, "ax"
     .globl  _start
@@ -63,8 +69,18 @@ _start:
 
     /* 5. ECC da SRAM (RM; AN5200): escritas de 64 bits em toda a SRAM antes de qualquer leitura. stmw r0 grava os
           32 GPRs (128 B = 16 escritas de 64 bits alinhadas). A pilha so e usada depois. */
+#ifdef E83_RAM_BOOT
+    /* Do fim da imagem (multiplo de 128, o linker garante) ao fim da SRAM. */
+    lis     r11, __ecc_start@ha
+    addi    r11, r11, __ecc_start@l
+    lis     r12, __ecc_end@ha
+    addi    r12, r12, __ecc_end@l
+    subf    r12, r11, r12
+    srwi    r12, r12, 7
+#else
     lis     r11, SRAM_BASE_H
     li      r12, SRAM_ECC_ITERS
+#endif
     mtctr   r12
 1:  stmw    r0, 0(r11)
     addi    r11, r11, 128

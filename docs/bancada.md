@@ -8,8 +8,9 @@ Este repositório é público: o backup da GM, a senha, o VIN e dados de imobili
 
 | Falta | Trava |
 |---|---|
-| **Imagem de bancada gravável.** O `main` do `check.sh` só serve à verificação estática; o `link_openems.sh` usa um cristal fixo de 8 MHz e não recebe os portões; não há receita que gere um firmware com os valores medidos | etapa 3 em diante |
-| **Serviço do watchdog externo (SBC).** Nenhum código o atende: a placa pode reiniciar em ciclo com o resto certo (plano, 1.3) | etapa 3 |
+| **Programa do PC que envia a imagem ao chip** pelo boot serial, conferindo o eco | etapa 3 |
+| **Serviço do watchdog externo (SBC).** Há só o gancho vazio `e83_sbc_service` (`mpc5565/bancada_main.c`): a placa pode reiniciar em ciclo (plano, 1.3) | etapa 3 |
+| **CAN e NVM na imagem de bancada**, e uma receita de firmware completo (o `link_openems.sh` usa cristal fixo de 8 MHz e não recebe os portões) | etapas 4 e 5 em diante |
 | **Pads de CRANK, CAM e SPARK.** `ECU_Hardware_Init` não os configura. `E83_PINOUT_CONFIRMADO` só cala um aviso, não configura pino | etapas 7 e 8 |
 | **Drivers de ETB, wastegate, GPIO, PWM e relés** (hoje HAL inerte) e o SPI dos drivers inteligentes, se a placa os usar | etapa 8 |
 | **Janela e amostragem de detonação** (`knock_window_open` não tem quem chame) | etapa 9 |
@@ -46,23 +47,35 @@ Plano, 1.1. Testar primeiro se o depurador lê a Flash. Ler a Flash inteira **e*
 
 Passa se as duas leituras forem idênticas. **Sem backup, parar aqui.** Isso prova a leitura, não que o backup restaura o módulo.
 
-## 3. Imagem mínima
+## 3. Imagem mínima, na SRAM
 
-Depende da imagem de bancada e do serviço do SBC. Ler antes a seção 1 das [erratas](errata_mpc5565.md).
+A imagem existe e **nunca rodou**. Ela não lê nem escreve a Flash e não liga saída nenhuma (`mpc5565/bancada.h`).
 
-O caminho de carga fica **a definir** conforme a censura encontrada na etapa 2. Preferir a primeira carga na SRAM, sem apagar a Flash. Carga pelo BAM: ver e224 (VLE ou BookE), e1722 (fim da SRAM) e e2279 (RXD da eSCI A em nível alto).
+```
+cd firmware/mpc5565
+E83_XTAL_HZ=<medido na etapa 1> UART_PADS=1 ./build_bancada.sh     # UART_PADS=1 só com TXDA/RXDA confirmados
+```
 
-- `SIU_MIDR`: `PARTNUM` 0x5565, `MASKNUM` 0x10 (errata e622). Outro valor: refazer o cruzamento de erratas.
-- PLL travado com o cristal medido (`-DE83_XTAL_HZ`).
-- SBC atendido.
+Antes de carregar:
 
-Passa se não houver reset cíclico, conferido no osciloscópio pelo tempo que for **a definir** pelo prazo do SBC. Falha: ler a causa do reset (`mpc5565/sysinfo.h`).
+- **Boot serial.** Com o firmware da GM intacto, depende de mudar os pinos `BOOTCFG` na placa: ponto e modo **a definir**. A senha depende da censura encontrada na etapa 2 (RM, capítulo do BAM; plano, 1.1). Ver erratas e224 (a imagem é BookE, VLE = 0), e1722 e, para carga por CAN, e2279.
+- **SBC.** Durante a carga **ninguém o atende**, e o gancho no firmware não resolve isso. Se ele reiniciar a placa em dezenas de milissegundos, a carga nunca termina: é preciso inibi-lo por fora, de um modo **a definir** quando o CI for identificado.
+- **Watchdog do núcleo.** O BAM já o liga e só o renova depois da senha. Por isso a imagem é pequena (teto de 16 KB); um envio lento demais reinicia o chip no meio.
+
+O que aparece na eSCI A:
+
+1. Antes do PLL, uma linha na taxa em que o BAM acabou de falar (cristal ÷ 832; 9615 baud com 8 MHz), terminada em `clk=vou_ligar_o_pll`.
+2. Depois, em 115200, uma linha por segundo e o eco do que for enviado. Com `clk=modo_nao_cristal` a serial continua na primeira taxa; com `clk=pll_nao_travou` a taxa fica indefinida.
+
+Passa se: `midr` for `5565` na metade alta e `10` no byte baixo (errata e622; outro valor: refazer o cruzamento de erratas), `clk=ok`, o intervalo entre linhas for de 1 s no osciloscópio (confirma o cristal) e `seq` subir sem voltar a zero pelo tempo **a definir** pelo prazo do SBC. Se `seq` recomeçar, `rsr` e `wrs` dizem a causa (`mpc5565/sysinfo.h`).
+
+Sem linha nenhuma: conferir o que a carga ecoou, os pinos e o SBC. O estado também fica na struct `e83_bancada_status` (o build imprime o endereço), legível só se o depurador funcionar.
 
 ## 4. Serial e CAN
 
 | Portão | Ligar depois de | Passa se | Fonte |
 |---|---|---|---|
-| `E83_UART_PADS_VERIFIED` | confirmar TXDA/RXDA nos pinos | laço de ida e volta a 115200 sem perda | `mpc5565/uart.h` |
+| `E83_UART_PADS_VERIFIED` | confirmar TXDA/RXDA nos pinos (uma carga pela eSCI com eco correto já confirma) | o eco da imagem de bancada volta a 115200 sem perda | `mpc5565/uart.h` |
 | `E83_CAN_PADS_VERIFIED` | confirmar o transceptor em `CNTXA`/`CNRXA` | quadros a 500 kbps recebidos por **outro nó** (sem ele não há ACK) | `openems_port/can_e83.h` |
 
 ## 5. NVM (L4/L5)
