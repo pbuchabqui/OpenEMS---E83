@@ -47,7 +47,18 @@ Em ordem. Tudo com teste de host; nada disso prova o comportamento no chip.
 3. **Detonação sem entrada:** quem abre a janela (`knock_window_open`) é o agendador do STM32, fora do link. A proteção está inativa (sem diagnóstico falso). A janela pelo eTPU KNOCK e a amostragem dá para escrever; sensor e pino dependem da placa, limiar do motor.
 4. **Lacunas da comparação com a MS42 no motor** (M4 a M10, ver [comparacao_openems_ms42.md](comparacao_openems_ms42.md)): escrever e testar dá; calibrar exige motor. **M8 feita em parte** (patch `0010`): o corte termina antes quando a rotação cai depressa; desligada por padrão (page0[450], ×10 ms), sem valor calibrado; falta a função de interceptação. **Benefício ainda não demonstrado:** os testes provam quando o corte termina, não que a rotação mínima melhora (ver a simulação abaixo). A medida chega com cerca de uma volta ou mais de atraso (50 ms por volta a 1200 rpm); a antecedência precisa cobrir isso e o tempo até a primeira combustão.
 
-   **Simulação da embreagem acionada durante o corte** (`firmware/openems_link/sim_corte/run.sh`, parâmetros inventados, sem dado de motor; controle de lenta e borboleta reais não simulados; 720 casos). No modelo o motor não morre com nenhuma opção, e a função **não passou** no critério fixado antes de rodar (subir 50 rpm a mínima média dos casos que afundam): subiu cerca de 10. Melhora só a cauda (casos abaixo de 600 rpm: 16 com o corte atual, 4 com 200 ms, 0 com 500 ms; pior mínima de 428 para 619 rpm). Elevar as rotações de entrada e saída em 200 rpm dá mínima igual ou melhor (pior 707), perdendo mais corte em queda lenta (1,06 s contra até 0,53 s). **Defeito achado:** com oscilação de ±20 a ±50 rpm na transmissão e rotação perto da saída, a função liga e desliga o corte várias vezes por segundo (o corte atual não faz isso). Fica desligada; antes de qualquer uso, a trava precisa resistir à oscilação.
+   **Simulação da embreagem acionada durante o corte** (`firmware/openems_link/sim_corte/run.sh`; parâmetros inventados, sem dado de motor; controle de lenta e borboleta reais não simulados; 1080 casos). No modelo, **o corte atual mata o motor em 25 casos** (nenhum sem corte; 16 deles com o combustível voltando a queimar 720° depois).
+
+   | Opção | Mortes | Pior mínima (rpm) | Corte perdido, queda lenta / frenagem |
+   |---|---|---|---|
+   | Corte atual | 25 | morre | — |
+   | Saída por queda, 100 ms | 10 | morre | 0 / 0,05 s |
+   | Saída por queda, 500 ms | 2 | morre | 0,53 / 0,53 s |
+   | Entrada e saída +100 rpm | 11 | morre | 0,54 / 0,05 s |
+   | Entrada e saída +200 rpm | 0 | 428 | 1,06 / 0,20 s |
+   | Entrada e saída +300 rpm | 0 | 560 | 1,60 / 0,32 s |
+
+   **Conclusão no modelo:** a função `0010` reduz as mortes, mas não as zera com 100 a 500 ms; elevar entrada e saída do corte em 200 rpm zera, sem código (já é calibrável). Preferir isso e deixar a `0010` desligada. **Defeito da `0010`:** com oscilação de ±20 a ±50 rpm na transmissão e rotação perto da saída, ela liga e desliga o corte várias vezes por segundo, porque a trava solta quando a queda medida chega a zero; corrigir antes de qualquer uso. Uma primeira versão deste simulador (commit `ad3c045`) tinha um erro que fazia o motor queimar durante o corte em metade dos casos, e a conclusão dela não vale.
 
 5. **M20** (obrigatória antes de ligar a M1), M11 e M19: menores.
 
