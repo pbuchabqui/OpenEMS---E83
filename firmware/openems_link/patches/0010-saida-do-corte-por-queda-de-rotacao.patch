@@ -7,7 +7,7 @@
 +
 +## Saída do corte por queda rápida de rotação
 +
-+Com `oem_decel_fall_lookahead_ms10` (page0[450], ×10 ms) o corte de desaceleração termina antes da rotação de saída quando a rotação prevista daqui a esse tempo ficaria abaixo dela (margem de no máximo 500 rpm). A queda é medida por dente, em trechos comparados com os mesmos dentes uma volta antes, e vale a menor das duas últimas medidas. Nessa saída o combustível volta inteiro, sem a rampa, e o corte só rearma com o pedal aberto ou quando a rotação para de cair. Desligado por padrão (0 ou 0xFF). Sem calibração: pede motor.
++Com `oem_decel_fall_lookahead_ms10` (page0[450], ×10 ms) o corte de desaceleração termina antes da rotação de saída quando a rotação prevista daqui a esse tempo ficaria abaixo dela (margem de no máximo 500 rpm; abaixo de 50 rpm a queda não conta e a saída é a normal, com a rampa). A queda é medida por dente, em trechos comparados com os mesmos dentes uma volta antes, e vale a menor das duas últimas medidas. Nessa saída o combustível volta inteiro, sem a rampa, e o corte só rearma com o pedal aberto ou quando a rotação para de cair. Desligado por padrão (0 ou 0xFF). Sem calibração: pede motor.
 --- a/src/engine/fuel_calc.cpp
 +++ b/src/engine/fuel_calc.cpp
 @@ -3,6 +3,7 @@
@@ -18,7 +18,7 @@
  #include "engine/table3d.h"
  
  #include <cstdint>
-@@ -531,8 +532,97 @@
+@@ -531,8 +532,98 @@
      g_dfco_ramp_active = true;
      g_dfco_ramp_elapsed_ms = 0u;
  }
@@ -32,6 +32,7 @@
 +constexpr uint32_t kFallInvalid = 0xFFFFFFFFu;
 +constexpr uint32_t kFallStaleMs = 200u;
 +constexpr uint32_t kFallMaxMarginX10 = 5000u;           // no maximo 500 rpm acima da saida; PROVISORIO
++constexpr uint32_t kFallMinMarginX10 = 500u;            // queda menor nao conta: a saida segue a normal; PROVISORIO
 +
 +// Publicados pela interrupcao do CKP (ou pelo tick), lidos pelo laco: palavras de 32 bits.
 +volatile uint32_t g_fall_rate = kFallInvalid;           // queda em rpm x10 por segundo
@@ -116,7 +117,7 @@
  void fuel_decel_cut_notify_map(uint16_t map_bar_x100) noexcept {
      g_dfco_map_bar_x100 = map_bar_x100;
  }
-@@ -570,6 +660,20 @@
+@@ -570,6 +661,20 @@
                             uint16_t tps_pct_x10,
                             int16_t clt_x10) noexcept {
      g_dfco_just_entered = false;
@@ -127,7 +128,7 @@
 +    if (look != 0u && look != 0xFFu && fall != kFallInvalid && fall != 0u) {
 +        uint64_t margin = static_cast<uint64_t>(fall) * look / 100u;
 +        if (margin > kFallMaxMarginX10) { margin = kFallMaxMarginX10; }
-+        falling = rpm_x10 < decel_cut_exit_rpm_x10 + static_cast<uint32_t>(margin);
++        falling = margin >= kFallMinMarginX10 && rpm_x10 < decel_cut_exit_rpm_x10 + static_cast<uint32_t>(margin);
 +    }
 +    if (g_dfco_fall_latched &&
 +        (fall == 0u || look == 0u || look == 0xFFu ||
@@ -137,7 +138,7 @@
      const bool throttle_closed = tps_pct_x10 <= decel_cut_tps_threshold_x10;
      const bool engine_warm     = clt_x10 >= decel_cut_min_clt_x10;
      // Gate de MAP: só corta com vácuo real (carga baixa de facto). 0 = off.
-@@ -582,7 +686,7 @@
+@@ -582,7 +687,7 @@
          ((g_dfco_now_ms - g_dfco_gear_change_ms) < inhibit_ms);
  
      if (!g_decel_cut) {
@@ -146,7 +147,7 @@
              rpm_x10 >= dfco_entry_rpm_x10(clt_x10)) {
              g_decel_cut = true;
              g_dfco_just_entered = true;
-@@ -601,7 +705,14 @@
+@@ -601,7 +706,14 @@
          // FUEL-5: saída por TPS com histerese (não o mesmo limiar da entrada).
          const bool throttle_open_exit =
              tps_pct_x10 > static_cast<uint16_t>(decel_cut_tps_threshold_x10 + kDfcoTpsExitHystX10);
@@ -162,7 +163,7 @@
              g_decel_cut = false;
              dfco_start_ramp_on_exit();
          }
-@@ -682,6 +793,8 @@
+@@ -682,6 +794,8 @@
      g_dfco_just_entered = false;
      g_dfco_ramp_elapsed_ms = 0u;
      g_dfco_ramp_active = false;
@@ -279,7 +280,7 @@
  #include "engine/etb_control.h"
  #include "hal/etb_driver.h"
  #include "engine/torque_manager.h"
-@@ -107,6 +108,163 @@
+@@ -107,6 +108,169 @@
      fuel_decel_cut_reset();
  }
  
@@ -385,6 +386,12 @@
 +    CHECK_FALSE(r.cut, "saiu pela queda com rampa ligada");
 +    CHECK_EQ(fuel_decel_cut_ramp_pw(1000u, 2u), 1000u, "sem rampa na saida pela queda");
 +    CHECK_EQ(fuel_decel_cut_ramp_frac_q8(), 255u, "nem retardo de desaceleracao pendurado");
++    // Queda lenta (margem de 20 rpm): saida normal, na rotacao de saida e com a rampa.
++    r = fall_start(1700.0, 20u);
++    CHECK_TRUE(r.cut, "cortando antes da queda lenta");
++    for (uint32_t i = 0u; r.cut && i < 4000u; ++i) { r.run(100.0, 2.0, 0.0); }
++    CHECK_TRUE(!r.cut && r.exit_rpm < exit_rpm, "queda lenta: sai so na rotacao de saida");
++    CHECK_TRUE(fuel_decel_cut_ramp_frac_q8() < 255u, "e com a rampa de retorno");
 +    decel_cut_ramp_ms = ramp_was;
 +
 +    // Pelo gancho do CKP, com o detector de falha de ignicao inibido (como durante o corte): a medida continua.
