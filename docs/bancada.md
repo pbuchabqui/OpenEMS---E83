@@ -47,6 +47,10 @@ Passa se todo item acima tiver valor anotado. Se o CKP não chegar a `eTPUA[0]`,
 
 Plano, 1.1. **Esta etapa é empírica: só dá para saber em qual dos três estados de censura o chip está testando na própria placa.** Não presumir nenhum dos dois caminhos aberto antes de chegar lá.
 
+> **Não existe como verificar sem tentar conectar.** Confirmado pela própria Lauterbach (fabricante de depuradores para essa família de chip, nota de suporte pública): a implementação de depuração do MPC5XXX não expõe um estado de censura por fora — quando censurado, o depurador só fica travado, sem distinguir isso de cabo errado ou defeito. Nenhum serviço de diagnóstico CAN/UDS expõe esse bit (ele vive só no *shadow block*, lido pelo núcleo no boot). Testar a leitura **é** o próprio teste, e os pinos de JTAG ficam na placa interna, não no conector do chicote — então verificar exige o mesmo acesso físico que abrir o módulo.
+>
+> Único jeito de reduzir a incerteza **antes** de abrir, sem garantia: ler a *Calibration ID*/CVN pelo OBD normal (não abre nada) e comparar com relatos de terceiros sobre a mesma versão/ano. Relatos de fórum (não verificados por nós, 2015–2017) indicam que **a censura varia entre unidades/anos da E83** — tem relato de JTAG aberto (leitura confirmada com ferramenta PE Micro) e relato de JTAG fechado na mesma família. Um documento de terceiros (não lido por completo, só a referência) cita `RSTCFG`, `PLLCFG1`, `BOOTCFG1` e um resistor de 200 Ω para a E83 num procedimento de "recuperação de boot pin" — pista a confirmar na placa real, não um valor adotado aqui.
+
 ### 2.1 Caminho A — JTAG direto
 
 1. Ligar o depurador (conector de 14 pinos, plano 1.2) com `BOOTCFG` no boot normal (interno) e tentar ler um endereço qualquer da Flash (por exemplo o `RCHW` em `0x0000_0000`).
