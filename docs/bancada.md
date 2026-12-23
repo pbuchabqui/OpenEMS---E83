@@ -58,16 +58,18 @@ E83_XTAL_HZ=<medido na etapa 1> UART_PADS=1 ./build_bancada.sh     # UART_PADS=1
 
 Antes de carregar:
 
-- **Boot serial.** Com o firmware da GM intacto, depende de mudar os pinos `BOOTCFG` na placa: ponto e modo **a definir**. A senha depende da censura encontrada na etapa 2 (RM, capítulo do BAM; plano, 1.1). Ver erratas e224 (a imagem é BookE, VLE = 0), e1722 e, para carga por CAN, e2279.
+- **Boot serial.** Com o firmware da GM intacto, depende de pinos da placa: `RSTCFG` **em nível baixo** (sem isso o chip ignora `BOOTCFG` e parte da Flash), `BOOTCFG[0:1]` = 0 e 1, e `PLLCFG` indicando referência a cristal (com `RSTCFG` baixo eles passam a valer; errados, mudam o clock e a taxa do BAM). Onde ligar na placa: **a definir**; ver e488. A senha depende da censura encontrada na etapa 2 (RM, capítulo do BAM; plano, 1.1). Ver erratas e224 (a imagem é BookE, VLE = 0), e1722 e, para carga por CAN, e2279.
 - **SBC.** Durante a carga **ninguém o atende**, e o gancho no firmware não resolve isso. Se ele reiniciar a placa em dezenas de milissegundos, a carga nunca termina: é preciso inibi-lo por fora, de um modo **a definir** quando o CI for identificado.
 - **Watchdog do núcleo.** O BAM já o liga e só o renova depois da senha. Por isso a imagem é pequena (teto de 16 KB); um envio lento demais reinicia o chip no meio.
 
 O que aparece na eSCI A:
 
 1. Antes do PLL, uma linha na taxa em que o BAM acabou de falar (cristal ÷ 832; 9615 baud com 8 MHz), terminada em `clk=vou_ligar_o_pll`.
-2. Depois, em 115200, uma linha por segundo e o eco do que for enviado. Com `clk=modo_nao_cristal` a serial continua na primeira taxa; com `clk=pll_nao_travou` a taxa fica indefinida.
+2. Depois, em 115200, uma linha por segundo e o eco do que for enviado; enquanto chegam bytes o relatório é adiado, para não se misturar ao eco. Com `clk=modo_nao_cristal` a serial continua na primeira taxa; com `clk=pll_nao_travou` a taxa fica indefinida.
 
-Passa se: `midr` for `5565` na metade alta e `10` no byte baixo (errata e622; outro valor: refazer o cruzamento de erratas), `clk=ok`, o intervalo entre linhas for de 1 s no osciloscópio (confirma o cristal) e `seq` subir sem voltar a zero pelo tempo **a definir** pelo prazo do SBC. Se `seq` recomeçar, `rsr` e `wrs` dizem a causa (`mpc5565/sysinfo.h`).
+Passa se: `midr` for `5565` na metade alta e `10` no byte baixo (errata e622; outro valor: refazer o cruzamento de erratas), `clk=ok`, o intervalo entre linhas for de 1 s no osciloscópio (confirma o cristal) e as linhas continuarem, com `seq` subindo, pelo tempo **a definir** pelo prazo do SBC.
+
+**As linhas pararam = provável reinício.** A imagem só existe na SRAM: qualquer reset volta ao BAM, que fica esperando nova carga. Para ver a causa, recarregue sem desligar e sem apertar reset, e leia `rsr` e `wrs` na primeira linha (`mpc5565/sysinfo.h`). Há prazo: o watchdog que o BAM liga reinicia o chip em cerca de 67 s com cristal de 8 MHz (menos com cristal maior) e troca a causa registrada pela dele.
 
 Sem linha nenhuma: conferir o que a carga ecoou, os pinos e o SBC. O estado também fica na struct `e83_bancada_status` (o build imprime o endereço), legível só se o depurador funcionar.
 

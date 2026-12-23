@@ -10,7 +10,8 @@
 #define FMPLL_SYNSR (*(volatile const uint32_t *)0xC3F80004u)
 
 /* [BANCADA] watchdog externo (SBC): substituir quando o CI e o sinal forem conhecidos; devolver 1. Chamado em
- * todas as voltas do laco; quem implementar controla o proprio periodo. */
+ * todas as voltas do laco; quem implementar controla o proprio periodo. Atencao: o relatorio por espera ativa (antes
+ * do PLL, ou sem ele) ocupa cerca de 145 ms com cristal de 8 MHz sem chamar o gancho. */
 __attribute__((weak)) int e83_sbc_service(void) { return 0; }
 
 volatile struct e83_bancada_status e83_bancada_status;
@@ -60,6 +61,7 @@ int main(void)
         uint8_t byte;
         while (clock_ok && e83_uart_rx_pop(&byte)) {
             (void)e83_uart_tx_push(byte);   /* eco: o teste de ida e volta da etapa 4 do roteiro */
+            next = e83_tb_read() + E83_FSYS_HZ;   /* relatorio adiado: no meio do eco ele estragaria o teste */
         }
         if (e83_tb_read() < next) {
             continue;
