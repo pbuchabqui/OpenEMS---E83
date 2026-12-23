@@ -2,8 +2,10 @@
  * Fontes: MPC5565 RM Rev. 1.0, cap. 18; erratas em docs/errata_mpc5565.md.
  *
  * Sem eDMA e sem interrupcao: quatro pares CFIFO/RFIFO (1 a 4) de ate 4 comandos cada, um ADC por par. Cada dente
- * (ou 10 ms sem dentes) colhe a varredura anterior e dispara a proxima. O CFIFO0 fica livre para o knock.
- * Diferenca para o STM32: a amostra sai logo depois do dente, nao no meio do periodo.
+ * colhe a varredura anterior e dispara a proxima. O CFIFO0 fica livre para o knock.
+ * HOJE so vale a varredura de 10 ms: o adaptador do eTPU ainda nao chama sensors_on_tooth, entao
+ * adc_trigger_on_tooth nunca roda (e o OpenEMS nao atualiza MAP nem TPS). Quando rodar, a amostra sai logo depois
+ * do dente; no STM32 sai no meio do periodo.
  *
  * [BANCADA] a matriz de pinos da E83 nao existe: os numeros AN abaixo sao PROVISORIOS. Com
  * E83_ADC_PINS_VERIFIED = 0 o driver nao toca no eQADC e informa falha de ADC ao OpenEMS.

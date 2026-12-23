@@ -10,7 +10,7 @@
  *
  * Grupos (ver o plano, Artefatos):
  *   1. HAL do chip (SD, PWM, GPIO auxiliar, ETB/EWG, flex fuel, A/C, sistema): drivers da E83 a
- *      escrever. As funcoes que so o main chama (adc_idle_poll, init de flex/A/C,
+ *      escrever. As funcoes que so o main chama (init de flex/A/C,
  *      etb_driver_pins_safe_early) entraram com o porte do main.
  *   2. Agendador/CKP: nao e mais stub. O backend TIM5 do STM32 (ecu_sched.cpp e ckp.cpp) fica fora do link e o
  *      adaptador eTPU (firmware/openems_port/etpu_port.cpp) implementa o contrato.

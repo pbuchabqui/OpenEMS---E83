@@ -29,7 +29,8 @@ Este arquivo só aponta para ele e lista o estado. Não copie decisões para cá
 ## Próximo no firmware
 
 - UART (eSCI A) em `firmware/mpc5565/uart.{c,h}` e `firmware/openems_port/uart_e83.cpp`: por interrupção, sempre no link e inerte com `E83_UART_PADS_VERIFIED=0`; TXDA/RXDA em PCR89/90 é suposição a confirmar na bancada. Teste de host contra um modelo do eSCI; não rodou no chip, errata não conferida.
-- ADC (eQADC) em `firmware/openems_port/adc_e83.{cpp,h}`: sem eDMA, uma varredura por dente (ou a cada 10 ms), calibrado no boot; inerte com `E83_ADC_PINS_VERIFIED=0`. Na bancada: mapa AN dos sensores (os números atuais são provisórios), referência VRH e divisores (o OpenEMS converte MAP e VBATT supondo a placa dele, com 0 a 3,3 V), e conferir a amostra no dente (o STM32 amostra no meio do período).
+- ADC (eQADC) em `firmware/openems_port/adc_e83.{cpp,h}`: sem eDMA, hoje uma varredura a cada 10 ms (o disparo por dente existe no driver, mas nada o chama), calibrado no boot; inerte com `E83_ADC_PINS_VERIFIED=0`. Na bancada: mapa AN dos sensores (os números atuais são provisórios), referência VRH e divisores (o OpenEMS converte MAP e VBATT supondo a placa dele, com 0 a 3,3 V), e conferir o instante da amostra.
+- **MAP e TPS não são atualizados na E83.** No OpenEMS eles são publicados por `sensors_on_tooth`, chamado pelo CKP do STM32, que fica fora do link; o adaptador do eTPU não a chama e a interrupção do CRANK só chega em mudança de estado e uma vez por ciclo. Falta definir a origem do evento de dente (a janela angular do MAP depende dele).
 - SIU, PWM e ETB apos a matriz de pinos.
 
 ---
