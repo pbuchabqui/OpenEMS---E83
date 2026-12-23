@@ -10,6 +10,8 @@
 # O OpenEMS vem de um commit fixo (OPENEMS_COMMIT), extraido com git archive: edicoes nao commitadas no repo do
 # OpenEMS nao entram, e o repo dele nao e tocado.
 #
+# A suite do OpenEMS e os testes de host do port rodam no x86 e de novo em big-endian no qemu-ppc (test_be_e83.sh).
+#
 # Uso:  OPENEMS_DIR=/caminho/do/OpenEMS firmware/openems_link/link_openems.sh
 #       (OPENEMS_COMMIT=<hash> troca o commit fixo; BUILD_DIR troca a pasta de saida, padrao /tmp/e83-build)
 # Sem OPENEMS_DIR, FALHA: um verde sem verificar nada nao vale. O check.sh da E83 nao depende deste script.
@@ -49,6 +51,15 @@ if [ "$n_patches" -gt 0 ]; then
         echo "link-openems: suite do OpenEMS com patches: $(grep '^Results:' "$OUT/oe-host.log")"
     else
         grep -m10 -E 'FAIL|error' "$OUT/oe-host.log"; bad "suite de host do OpenEMS falhou (log em $OUT/oe-host.log)"
+    fi
+    # A mesma suite como PowerPC big-endian (qemu-ppc): a ECU e big-endian. A contagem tem de ser a do x86.
+    if make -C "$OE" --no-print-directory BUILD_DIR="$OUT/oe-be" TIMEOUT_BE=400 host-test-be > "$OUT/oe-be.log" 2>&1; then
+        be=$(grep -a '^Results:' "$OUT/oe-be/host-be/run.log")
+        [ -n "$be" ] && [ "$be" = "$(grep -a '^Results:' "$OUT/oe-host.log")" ] \
+            || bad "suite em big-endian com contagem diferente do x86: '$be'"
+        echo "link-openems: suite do OpenEMS em big-endian (qemu-ppc): $be"
+    else
+        grep -a -m10 -E 'FAIL|error|estourou' "$OUT/oe-be.log"; bad "suite em big-endian falhou (log em $OUT/oe-be.log)"
     fi
 fi
 # Listas de fontes do Makefile do proprio commit (como o mpc5674_check.sh), sem o backend TIM5.
@@ -192,6 +203,8 @@ if command -v "$HOSTCXX" > /dev/null; then
             && "$OUT/t_uart$v" | tail -1 && [ "${PIPESTATUS[0]}" = 0 ] || bad "teste de host da UART (portao $v)"
     done
 fi
+# Os testes de host do port acima, de novo como PowerPC big-endian.
+CC_PPC="$CC" CXX_PPC="$CXX" bash "$HERE/test_be_e83.sh" "$OE" "$OUT/be-e83" || bad "testes do port em big-endian"
 "$CC" $CFL -c "$MPC/uart.c" -o "$OUT/obj/uart.o" || bad "uart.c nao compila para o alvo"
 "$CXX" $CXXFL -Werror -I$PORT -I$MPC -c "$PORT/uart_e83.cpp" -o "$OUT/obj/uart_e83.o" || bad "uart_e83.cpp nao compila"
 # Com o portao desligado o compilador descarta o caminho do hardware: compila e audita tambem com ele ligado.

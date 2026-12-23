@@ -43,7 +43,7 @@ Este arquivo só aponta para ele e lista o estado. Não copie decisões para cá
 Em ordem. Tudo com teste de host; nada disso prova o comportamento no chip.
 
 1. ~~Stubs que reiniciavam o chip~~. **Feito** (HAL inerte, acima).
-2. **Suíte do OpenEMS em PowerPC big-endian** (`qemu-ppc`, instalado): o código nasceu em ARM little-endian; pega erro de ordem de bytes. Não testa periférico.
+2. ~~Suíte do OpenEMS em PowerPC big-endian~~. **Feito:** o `link_openems.sh` roda a suíte com os patches no `qemu-ppc` e exige a mesma contagem do x86 (3598 PASS, 0 FAIL), e repete os testes de host do port (`test_be_e83.sh`). Nenhum erro de ordem de bytes apareceu. É PowerPC genérico em modo usuário: não prova o e200z6, os registradores reais, a memória compartilhada com o eTPU nem a temporização.
 3. **Detonação sem entrada:** quem abre a janela (`knock_window_open`) é o agendador do STM32, fora do link. A proteção está inativa (sem diagnóstico falso). A janela pelo eTPU KNOCK e a amostragem dá para escrever; sensor e pino dependem da placa, limiar do motor.
 4. **Lacunas da comparação com a MS42 no motor** (M4 a M10, ver [comparacao_openems_ms42.md](comparacao_openems_ms42.md)): escrever e testar dá; calibrar exige motor. A M8 (sair do corte de desaceleração com a rotação caindo depressa) é a primeira candidata, por evitar o motor morrer.
 5. **M20** (obrigatória antes de ligar a M1), M11 e M19: menores.
