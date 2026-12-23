@@ -14,10 +14,10 @@ Este arquivo só aponta para ele e lista o estado. Não copie decisões para cá
 - HAL do FMPLL (80 MHz) e do `FLASH_BIUCR` (escrita a partir da SRAM).
 - INTC (tabela de ISRs na SRAM, registro em tempo de execução) e base de tempo (tick pelo decrementer, `millis()`/`micros()` pelo TB).
 - `firmware/mpc5565/check.sh` cobre tudo isso.
-- Teste de link do OpenEMS (commit fixo, stubs no lugar da HAL): `firmware/openems_link/link_openems.sh`, com `OPENEMS_DIR`. Flash 186 KB, RAM 42,5 KB; não executável.
+- Teste de link do OpenEMS (commit fixo, stubs no lugar da HAL): `firmware/openems_link/link_openems.sh`, com `OPENEMS_DIR`. Flash 208 KB, RAM 47 KB; não executável.
 - Adaptador eTPU do agendador/CKP do OpenEMS: `firmware/openems_port/` (compilado e linkado; camada pura com teste de host; nunca rodou).
 - Driver do CAN (`firmware/openems_port/can_e83.cpp`, FlexCAN A, 500 kbps), com teste de host; pads desligados até a bancada.
-- `main` do OpenEMS portado: `firmware/openems_main/main_e83.cpp` (linkado; não executável até os drivers de HAL).
+- `main` do OpenEMS portado: `firmware/openems_main/main_e83.cpp` (linkado; **não passa do boot**: os stubs que faltam reiniciam o chip).
 
 ## Pendente (depende da bancada)
 
@@ -28,13 +28,25 @@ Este arquivo só aponta para ele e lista o estado. Não copie decisões para cá
 
 ## Próximo no firmware
 
-- UART (eSCI A) em `firmware/mpc5565/uart.{c,h}` e `firmware/openems_port/uart_e83.cpp`: por interrupção, sempre no link e inerte com `E83_UART_PADS_VERIFIED=0`; TXDA/RXDA em PCR89/90 é suposição a confirmar na bancada. Teste de host contra um modelo do eSCI; não rodou no chip, errata não conferida.
+- UART (eSCI A) em `firmware/mpc5565/uart.{c,h}` e `firmware/openems_port/uart_e83.cpp`: por interrupção, sempre no link e inerte com `E83_UART_PADS_VERIFIED=0`; TXDA/RXDA em PCR89/90 é suposição a confirmar na bancada. Teste de host contra um modelo do eSCI; não rodou no chip; errata conferida em [errata_mpc5565.md](errata_mpc5565.md).
 - ADC (eQADC) em `firmware/openems_port/adc_e83.{cpp,h}`: sem eDMA, uma varredura por tick com dente novo (ou a cada 10 ms parado), calibrado no boot; inerte com `E83_ADC_PINS_VERIFIED=0`. Na bancada: mapa AN dos sensores (os números atuais são provisórios), referência VRH e divisores (o OpenEMS converte MAP e VBATT supondo a placa dele, com 0 a 3,3 V), e conferir o instante da amostra.
 - MAP e TPS: o `sensors_on_tooth` do OpenEMS é chamado pelo tick de 1 ms, uma vez por dente novo (`e83_sensor_teeth_tick` em `firmware/openems_port/etpu_port.cpp`), porque o CRANK deste eTPU não interrompe por dente. Limites: o valor usado é o da varredura anterior, com idade de cerca de um dente em rotação baixa (5 ms a 200 rpm) e de cerca de 1 ms acima de ~1000 rpm (18° a 3000 rpm), contra meio dente no STM32: não serve para uso com ângulo exato; acima de umas 5000 rpm alguns valores se repetem; a **janela angular do MAP** (`map_window`, desligada por padrão) não é atendida: não ligar na E83.
 - **Falha de ignição:** o critério do OpenEMS (período contra o previsto para o dente seguinte) nunca disparava (99 casos simulados, zero eventos). O patch `0009` troca o critério: janelas de 10 dentes que **terminam** no PMS; a perda de velocidade no curso do cilindro, `D(k) = W(k+1) − W(k)`, é comparada com a do curso 360° antes (mesmos dentes), e só vale o cilindro com o maior valor entre os dois vizinhos de cada lado. Comparar com o cilindro vizinho (proposta anterior) culparia o cilindro errado. Na E83 os dentes vêm do registro de períodos por dente do CRANK, lido no tick de 1 ms.
   - **Simulação** (torque e inércia por ângulo, roda 60-2 com erro de dente, host): detecta os quatro cilindros, sem culpar outro, em 700–900 rpm de 15 a 150 Nm indicados, 1200 rpm de 40 Nm para cima, 2000 rpm de 80 Nm para cima e 3000 rpm só a 150 Nm; **a partir de 4000 rpm não detecta**. Sem falha: 1008 rodadas, cerca de 5% com algum evento isolado (combustão irregular), nenhuma com DTC. Ferramenta: `firmware/openems_link/sim_misfire/run.sh [limiar em por mil]` (depois do `link_openems.sh`; cerca de 4 min). Com 10 por mil, no modelo, a detecção chega a 4000 rpm (150 Nm) e a 1200 rpm em 15 Nm, ainda sem DTC falso, mas os eventos isolados sem falha passam de 53 para 117; o limiar segue em 20 até haver motor. A ferramenta compara limiares no modelo; ainda não lê registro gravado de motor. O modelo usa só a inércia do motor (0,2 kg·m²); com o veículo engatado a faixa deve ser outra.
   - **Limites:** dois cilindros falhando juntos (opostos ou os quatro não são vistos); precisa de 2 ciclos seguidos depois de cada interrupção, e um injetor cortado sozinho suspende a detecção dos outros. O limiar de 2% é **provisório**: falta motor para calibrar. O DTC só registra (WARNING).
 - SIU, PWM e ETB apos a matriz de pinos.
+
+## Dá para fazer sem a placa (levantamento de 2026-12-23)
+
+Em ordem. Tudo com teste de host; nada disso prova o comportamento no chip.
+
+1. **Trocar os stubs que reiniciam o chip por drivers inertes** (GPIO auxiliar, PWM, ETB, wastegate, flex fuel, A/C, SD, cache). Cada stub de `firmware/openems_link/e83_openems_stubs.cpp` chama `e83_trap()`, e o boot passa por vários (`etb_driver_pins_safe_early`, `ac_request_init`, `flex_fuel_init`, `auxiliaries_init`): com a placa, o firmware reiniciaria sem parar e nem UART nem ADC seriam testáveis. Os drivers não acionam pino e devolvem ausência ou falha, nunca valor de aparência saudável. Resolver junto: o que o `main` faz com `etb_driver_init` falso, qual leitura da chave não dispara desligamento, e auditar no ELF que o HAL não chega mais ao `e83_trap`.
+2. **Suíte do OpenEMS em PowerPC big-endian** (`qemu-ppc`, instalado): o código nasceu em ARM little-endian; pega erro de ordem de bytes. Não testa periférico.
+3. **Detonação sem entrada:** quem abre a janela (`knock_window_open`) é o agendador do STM32, fora do link. A proteção está inativa (sem diagnóstico falso). A janela pelo eTPU KNOCK e a amostragem dá para escrever; sensor e pino dependem da placa, limiar do motor.
+4. **Lacunas da comparação com a MS42 no motor** (M4 a M10, ver [comparacao_openems_ms42.md](comparacao_openems_ms42.md)): escrever e testar dá; calibrar exige motor. A M8 (sair do corte de desaceleração com a rotação caindo depressa) é a primeira candidata, por evitar o motor morrer.
+5. **M20** (obrigatória antes de ligar a M1), M11 e M19: menores.
+
+**Só com a placa ou o carro:** mapa de pinos, cristal, A2, A3, A6, M12, acionamento real de ETB, PWM e GPIO, limiar da falha de ignição.
 
 ---
 
