@@ -9,6 +9,8 @@ Este repositório é público: o backup da GM, a senha, o VIN e dados de imobili
 | Falta | Trava |
 |---|---|
 | **Programa do PC que envia a imagem ao chip** pelo boot serial, conferindo o eco | etapa 3 |
+| **Imagem de bancada que lê a Flash inteira e o *shadow block*** e manda os bytes pela eSCI (nunca escreve) | etapa 2 |
+| **Programa do PC que grava em arquivo o que a leitura acima manda**, duas vezes, comparando o hash | etapa 2 |
 | **Serviço do watchdog externo (SBC).** Há só o gancho vazio `e83_sbc_service` (`mpc5565/bancada_main.c`): a placa pode reiniciar em ciclo (plano, 1.3) | etapa 3 |
 | **CAN e NVM na imagem de bancada**, e uma receita de firmware completo (o `link_openems.sh` usa cristal fixo de 8 MHz e não recebe os portões) | etapas 4 e 5 em diante |
 | **Pads de CRANK, CAM e SPARK.** `ECU_Hardware_Init` não os configura. `E83_PINOUT_CONFIRMADO` só cala um aviso, não configura pino | etapas 7 e 8 |
@@ -43,9 +45,34 @@ Passa se todo item acima tiver valor anotado. Se o CKP não chegar a `eTPUA[0]`,
 
 ## 2. Censura e backup
 
-Plano, 1.1. Testar primeiro se o depurador lê a Flash. Ler a Flash inteira **e** o *shadow block* **duas vezes** e comparar.
+Plano, 1.1. **Esta etapa é empírica: só dá para saber em qual dos três estados de censura o chip está testando na própria placa.** Não presumir nenhum dos dois caminhos aberto antes de chegar lá.
 
-Passa se as duas leituras forem idênticas. **Sem backup, parar aqui.** Isso prova a leitura, não que o backup restaura o módulo.
+### 2.1 Caminho A — JTAG direto
+
+1. Ligar o depurador (conector de 14 pinos, plano 1.2) com `BOOTCFG` no boot normal (interno) e tentar ler um endereço qualquer da Flash (por exemplo o `RCHW` em `0x0000_0000`).
+2. **Se a leitura vier normalmente:** o chip não está censurado para esse caminho (estado *Internal–Uncensored*, plano 1.1). Ler a Flash inteira (2 MB, `0x0000_0000`–`0x001F_FFFF`) **e** o *shadow block* **duas vezes**, calcular o hash de cada leitura (ex.: SHA-256) e comparar.
+3. **Se a leitura falhar, vier só `0xFF`/`0x00` ou o depurador não conectar ao núcleo:** o Nexus está desligado (estado *Internal–Censored* — a meia-palavra alta da censura, `0x00FF_FDE0`, não é `0x55AA`). A Flash continua habilitada *para o núcleo* (o firmware da GM roda normalmente); só a leitura *externa* por JTAG está bloqueada. Ir para o caminho B.
+
+Passa (caminho A) se as duas leituras forem idênticas. **Sem isso, não seguir para o apagamento.** Isso prova a leitura, não que o backup restaura o módulo.
+
+### 2.2 Caminho B — boot serial (BAM), se o JTAG estiver bloqueado
+
+A meia-palavra baixa da censura (`0x00FF_FDE2`) é **independente** da alta: controla só o boot serial (`BOOTCFG` = boot serial), não o boot interno testado no caminho A. Por isso vale tentar mesmo com o caminho A bloqueado — mas só dá para saber o resultado testando.
+
+1. Preparar o boot serial exatamente como na etapa 3 (`RSTCFG` baixo, `BOOTCFG` e `PLLCFG` nos pinos corretos, SBC inibido por fora). Carregar a imagem mínima de bancada (etapa 3) — ela já prova, sozinha, se o BAM aceita carga e execução nesse módulo, sem tocar na Flash.
+2. **Se a imagem de bancada carregar e rodar normalmente** (passa como na etapa 3): o boot serial não está travado por senha (`0x00FF_FDE2 = 0x55AA`, estado *Serial–Flash password* com senha vazia, ou o módulo nem chega a pedir senha para rodar código da RAM). Isso ainda não confirma que o código rodando pode *ler* a Flash — só que o BAM aceitou a carga.
+3. Para o dump em si falta uma segunda imagem (ou uma variação da mesma, atrás de um portão próprio, nunca o mesmo portão de apagamento): em vez de só reportar status pela eSCI, ela lê a Flash inteira e o *shadow block* e manda os bytes pela eSCI; do lado do PC, o mesmo programa que falta na tabela abaixo (que hoje só manda a imagem e confere o eco) grava o que chega num arquivo. Rodar a leitura **duas vezes**, comparando o hash.
+4. **Se o BAM recusar a carga, pedir confirmação que não temos como responder, ou a Flash lida vier sempre `0xFF`:** a Flash está desabilitada para esse caminho (estado *Serial–Public password*, `0x00FF_FDE2 ≠ 0x55AA`) ou o boot serial exige a senha de 64 bits gravada no *shadow row* pela GM — senha que não temos e **não há como adivinhar ou forçar** (2⁶⁴ combinações pela serial é inviável na prática, e não é o objetivo tentar quebrar isso). Os dois caminhos terminam aqui.
+
+Passa (caminho B) se as duas leituras pela eSCI forem idênticas. Mesma ressalva do caminho A: prova a leitura, não a restauração.
+
+### 2.3 Se A e B falharem os dois
+
+Resta ler só o que a própria GM expõe pelo serviço de diagnóstico CAN (UDS `$22`/`$23`, atrás do seed/key — ver pesquisa à parte, fora deste repositório). Isso normalmente devolve blocos de calibração, não o *bootloader* nem o sistema operacional da central: **não é um substituto do dump completo**, só um último recurso parcial. Se chegar a esse ponto, decidir com calma se vale apagar sem backup completo (perda permanente do firmware original) ou parar o projeto nesse módulo.
+
+### Depois de qualquer um dos dois caminhos
+
+**Sem o hash batendo nas duas leituras completas (Flash + *shadow block*), parar aqui: nenhum apagamento.** Guardar os dois arquivos de dump (iguais) fora do git — este repositório é público (regra do topo deste documento).
 
 ## 3. Imagem mínima, na SRAM
 
