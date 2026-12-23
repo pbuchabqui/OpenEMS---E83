@@ -257,7 +257,7 @@ Não vale para a E83, mas vale para o OpenEMS no STM32: a falha não tem limite 
 | M5 | Limitação de gradiente do avanço (saída do corte, PL → IS) | §6 | Média |
 | M6 | Knock: retardo de transiente (`IGA_TRA_KNK`), passo por intensidade e rotação, retardo de segurança com sensor em falha | §7 | Média |
 | M7 | Marcha lenta com P/D e adaptação gravada | §9 | Média |
-| M8 | Saída do DFCO por gradiente de rotação; função de interceptação | §1 | Média |
+| M8 | Saída do DFCO por gradiente de rotação; função de interceptação. **Em parte:** a saída por queda rápida está no patch `0010` (desligada por padrão, page0[450]; sem calibração nem teste em motor). A interceptação continua ausente | §1 | Média |
 | M9 | Reativação rica por cilindro depois do corte (ou medir se a retomada falha) | §4 | Média |
 | M10 | Limitador por padrão de injeção, e não por pulo de faísca | §8 | Média |
 | M11 | Corrigir os rótulos "MS42 §" errados e o `TI_PUR` trocado (§0) | §0 | Baixa (higiene) |

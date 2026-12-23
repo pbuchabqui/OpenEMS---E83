@@ -1,0 +1,481 @@
+--- a/docs/fueling_system.md
++++ b/docs/fueling_system.md
+@@ -85,3 +85,7 @@
+   combustível acima de 500 RPM (`fuel_rail_cut`). Sem esse piso, um sensor ausente com o pino flutuando enriquecia até
+   2,45× e o PW oscilava. Em bancada o modo bancada (`B`) fixa 3,0 bar.
+ - Dead time por tensão abaixo de 9 V (a tabela fica plana).
++
++## Saída do corte por queda rápida de rotação
++
++Com `oem_decel_fall_lookahead_ms10` (page0[450], ×10 ms) o corte de desaceleração termina antes da rotação de saída quando a rotação prevista daqui a esse tempo ficaria abaixo dela (margem de no máximo 500 rpm). A queda é medida por dente, em trechos comparados com os mesmos dentes uma volta antes, e vale a menor das duas últimas medidas. Nessa saída o combustível volta inteiro, sem a rampa, e o corte só rearma com o pedal aberto ou quando a rotação para de cair. Desligado por padrão (0 ou 0xFF). Sem calibração: pede motor.
+--- a/src/engine/fuel_calc.cpp
++++ b/src/engine/fuel_calc.cpp
+@@ -3,6 +3,7 @@
+ #include "engine/constants.h"
+ #include "engine/engine_config.h"
+ #include "engine/math_utils.h"
++#include "engine/oem_cal.h"
+ #include "engine/table3d.h"
+ 
+ #include <cstdint>
+@@ -531,8 +532,97 @@
+     g_dfco_ramp_active = true;
+     g_dfco_ramp_elapsed_ms = 0u;
+ }
++
++// ── Queda de rotacao (saida antecipada do corte) ────────────────────────────
++// Mede em dois trechos de 27 dentes por volta (1..27 e 31..57; o primeiro depois de cada meia volta fica fora por
++// causa do vao), cada um comparado com o MESMO trecho uma volta antes: cancela o erro da roda e a compressao, que
++// se repete a cada 180 graus. Vale a menor das duas ultimas quedas, para um tranco isolado nao contar.
++constexpr uint8_t  kFallTeeth = 27u;
++constexpr uint64_t kFallRpmX10Ns = 270000000000ull;     // rpm x10 = isto / duracao do trecho em ns
++constexpr uint32_t kFallInvalid = 0xFFFFFFFFu;
++constexpr uint32_t kFallStaleMs = 200u;
++constexpr uint32_t kFallMaxMarginX10 = 5000u;           // no maximo 500 rpm acima da saida; PROVISORIO
++
++// Publicados pela interrupcao do CKP (ou pelo tick), lidos pelo laco: palavras de 32 bits.
++volatile uint32_t g_fall_rate = kFallInvalid;           // queda em rpm x10 por segundo
++volatile uint32_t g_fall_seq = 0u;
++
++// So do contexto do dente.
++uint32_t g_fall_sum_ns = 0u;
++uint8_t  g_fall_next = 0u;                              // proximo dente esperado; 0 = nenhum trecho em curso
++uint8_t  g_fall_half = 0u;
++uint8_t  g_fall_last_half = 2u;                         // 2 = nenhum trecho completo
++uint32_t g_fall_prev_ns[2] = {0u, 0u};
++uint32_t g_fall_prev_drop = kFallInvalid;
++
++void fall_publish(uint32_t rate) noexcept {
++    g_fall_rate = rate;
++    g_fall_seq = g_fall_seq + 1u;
++}
++
++void fall_restart() noexcept {
++    g_fall_next = 0u;
++    g_fall_last_half = 2u;
++    g_fall_prev_ns[0] = g_fall_prev_ns[1] = 0u;
++    g_fall_prev_drop = kFallInvalid;
++    if (g_fall_rate != kFallInvalid) { fall_publish(kFallInvalid); }
++}
++
++// Do laco: a queda atual, ou kFallInvalid sem medida ou com a medida parada ha mais de kFallStaleMs.
++bool     g_fall_seen = false;
++uint32_t g_fall_seen_seq = 0u;
++uint32_t g_fall_seen_ms = 0u;
++
++uint32_t fall_rate_now() noexcept {
++    const uint32_t seq = g_fall_seq;
++    const uint32_t rate = g_fall_rate;
++    if (!g_fall_seen || seq != g_fall_seen_seq) {
++        g_fall_seen = true;
++        g_fall_seen_seq = seq;
++        g_fall_seen_ms = g_dfco_now_ms;
++    }
++    return (g_dfco_now_ms - g_fall_seen_ms > kFallStaleMs) ? kFallInvalid : rate;
++}
++
++bool g_dfco_fall_latched = false;   // saiu pela queda: so volta a cortar com o pedal aberto ou sem queda
+ }  // namespace
+ 
++void fuel_decel_fall_on_tooth(bool synced, uint16_t tooth_index, uint32_t period_ns) noexcept {
++    if (!synced || period_ns == 0u) {
++        fall_restart();
++        return;
++    }
++    const uint8_t half = (tooth_index >= 30u) ? 1u : 0u;
++    const uint16_t k = static_cast<uint16_t>(tooth_index - 30u * half);
++    if (k == 0u || k > kFallTeeth) { return; }
++    if (k == 1u) {
++        g_fall_sum_ns = 0u;
++        g_fall_half = half;
++    } else if (k != g_fall_next || half != g_fall_half) {
++        fall_restart();   // dente perdido: os trechos de antes e de depois nao se comparam
++        return;
++    }
++    g_fall_sum_ns += period_ns;
++    g_fall_next = static_cast<uint8_t>(k + 1u);
++    if (k != kFallTeeth) { return; }
++    g_fall_next = 0u;
++    if (g_fall_last_half == half) { fall_restart(); }   // faltou o trecho da outra meia volta
++    g_fall_last_half = half;
++    const uint32_t now_ns = g_fall_sum_ns;
++    const uint32_t prev_ns = g_fall_prev_ns[half];
++    g_fall_prev_ns[half] = now_ns;
++    if (prev_ns == 0u) { return; }
++    const uint32_t rpm_now = static_cast<uint32_t>(kFallRpmX10Ns / now_ns);
++    const uint32_t rpm_prev = static_cast<uint32_t>(kFallRpmX10Ns / prev_ns);
++    const uint32_t lost = (rpm_prev > rpm_now) ? rpm_prev - rpm_now : 0u;
++    const uint64_t rev_ns = static_cast<uint64_t>(now_ns) * 60u / kFallTeeth;
++    const uint32_t drop = static_cast<uint32_t>(static_cast<uint64_t>(lost) * 1000000000u / rev_ns);
++    if (g_fall_prev_drop != kFallInvalid) {
++        fall_publish(drop < g_fall_prev_drop ? drop : g_fall_prev_drop);
++    }
++    g_fall_prev_drop = drop;
++}
++
+ void fuel_decel_cut_notify_map(uint16_t map_bar_x100) noexcept {
+     g_dfco_map_bar_x100 = map_bar_x100;
+ }
+@@ -570,6 +660,20 @@
+                            uint16_t tps_pct_x10,
+                            int16_t clt_x10) noexcept {
+     g_dfco_just_entered = false;
++    // Queda rapida: a rotacao prevista daqui a oem_decel_fall_lookahead_ms10 ja estaria abaixo da saida.
++    const uint32_t fall = fall_rate_now();
++    const uint8_t look = oem_decel_fall_lookahead_ms10;
++    bool falling = false;
++    if (look != 0u && look != 0xFFu && fall != kFallInvalid && fall != 0u) {
++        uint64_t margin = static_cast<uint64_t>(fall) * look / 100u;
++        if (margin > kFallMaxMarginX10) { margin = kFallMaxMarginX10; }
++        falling = rpm_x10 < decel_cut_exit_rpm_x10 + static_cast<uint32_t>(margin);
++    }
++    if (g_dfco_fall_latched &&
++        (fall == 0u || look == 0u || look == 0xFFu ||
++         tps_pct_x10 > static_cast<uint16_t>(decel_cut_tps_threshold_x10 + kDfcoTpsExitHystX10))) {
++        g_dfco_fall_latched = false;
++    }
+     const bool throttle_closed = tps_pct_x10 <= decel_cut_tps_threshold_x10;
+     const bool engine_warm     = clt_x10 >= decel_cut_min_clt_x10;
+     // Gate de MAP: só corta com vácuo real (carga baixa de facto). 0 = off.
+@@ -582,7 +686,7 @@
+         ((g_dfco_now_ms - g_dfco_gear_change_ms) < inhibit_ms);
+ 
+     if (!g_decel_cut) {
+-        if (throttle_closed && engine_warm && map_ok && !shift_inhibit &&
++        if (throttle_closed && engine_warm && map_ok && !shift_inhibit && !falling && !g_dfco_fall_latched &&
+             rpm_x10 >= dfco_entry_rpm_x10(clt_x10)) {
+             g_decel_cut = true;
+             g_dfco_just_entered = true;
+@@ -601,7 +705,14 @@
+         // FUEL-5: saída por TPS com histerese (não o mesmo limiar da entrada).
+         const bool throttle_open_exit =
+             tps_pct_x10 > static_cast<uint16_t>(decel_cut_tps_threshold_x10 + kDfcoTpsExitHystX10);
+-        if (throttle_open_exit || engine_cold_exit || rpm_x10 < decel_cut_exit_rpm_x10 || map_exit) {
++        const bool other_exit = throttle_open_exit || engine_cold_exit || map_exit;
++        if (falling && !other_exit) {
++            // O motor esta indo morrer: combustivel inteiro ja, sem a rampa de retorno.
++            g_decel_cut = false;
++            g_dfco_fall_latched = true;
++            g_dfco_ramp_active = false;
++            g_dfco_ramp_elapsed_ms = 0u;
++        } else if (other_exit || rpm_x10 < decel_cut_exit_rpm_x10) {
+             g_decel_cut = false;
+             dfco_start_ramp_on_exit();
+         }
+@@ -682,6 +793,8 @@
+     g_dfco_just_entered = false;
+     g_dfco_ramp_elapsed_ms = 0u;
+     g_dfco_ramp_active = false;
++    g_dfco_fall_latched = false;
++    g_fall_seen = false;   // a medida e do contexto do dente e se reinicia sozinha
+ }
+ 
+ // ── Protecção de duty do injector (FOME #215) ────────────────────────────────
+--- a/src/engine/fuel_calc.h
++++ b/src/engine/fuel_calc.h
+@@ -88,6 +88,9 @@
+                            int16_t clt_x10) noexcept;
+ bool fuel_decel_cut_active() noexcept;
+ void fuel_decel_cut_reset() noexcept;
++// Queda de rotacao para a saida antecipada do corte: chamada por dente (synced = FULL_SYNC), antes de qualquer
++// inibicao do detector de falha de ignicao, porque e durante o corte que ela importa.
++void fuel_decel_fall_on_tooth(bool synced, uint16_t tooth_index, uint32_t period_ns) noexcept;
+ // Rising edge do DFCO (válido até ao próximo update) — reset de filme só na entrada.
+ bool fuel_decel_cut_just_entered() noexcept;
+ // Soft ramp-in linear 0→1 após exit (decel_cut_ramp_ms; 0 = passthrough).
+--- a/src/engine/misfire_detect.cpp
++++ b/src/engine/misfire_detect.cpp
+@@ -1,6 +1,7 @@
+ #include "hal/critical_section.h"
+ #include "engine/misfire_detect.h"
+ #include "engine/engine_config.h"
++#include "engine/fuel_calc.h"
+ #include "engine/constants.h"
+ #include "engine/ecu_sched.h"
+ #include "drv/ckp.h"
+@@ -192,6 +193,7 @@
+ namespace ems::drv {
+ 
+ void misfire_on_tooth(const CkpSwSnapshot& snap) noexcept {
++    ems::engine::fuel_decel_fall_on_tooth(snap.state == SyncState::FULL_SYNC, snap.tooth_index, snap.tooth_period_ns);
+     // Sem FULL_SYNC, sem periodo ou em corte intencional: a sequencia recomeca (janelas de antes e de depois
+     // nao se comparam).
+     if (snap.state != SyncState::FULL_SYNC || snap.tooth_period_ns == 0u || g_all_inhibit) {
+--- a/src/engine/oem_cal.cpp
++++ b/src/engine/oem_cal.cpp
+@@ -18,6 +18,7 @@
+ uint8_t  oem_repeat_prime_window_s = 0u;
+ uint8_t  oem_crank_exit_blend_revs = 0u;
+ uint8_t  oem_afterstart_ref_rpm_div10 = 0u;
++uint8_t  oem_decel_fall_lookahead_ms10 = 0u;
+ int16_t  oem_hot_restart_min_clt_x10 = 0;
+ uint16_t oem_crank_decay_rev_axis[kOemCrankCurvePts] = {};
+ uint16_t oem_crank_decay_q8[kOemCrankCurvePts] = {};
+@@ -353,6 +354,7 @@
+     oem_repeat_prime_window_s = p[91];
+     oem_crank_exit_blend_revs = p[92];
+     oem_afterstart_ref_rpm_div10 = p[93];
++    oem_decel_fall_lookahead_ms10 = p[94];
+     // Só com o VVT ativo o came pode andar mais que ±3 dentes entre bordas; desligado = como antes.
+     ems::drv::ckp_set_cmp_tooth_tol(oem_vvt_active()
+         ? ((oem_vvt_cmp_tol_teeth == 0u) ? 8u : oem_vvt_cmp_tol_teeth) : 0u);
+@@ -409,6 +411,7 @@
+     p[91] = oem_repeat_prime_window_s;
+     p[92] = oem_crank_exit_blend_revs;
+     p[93] = oem_afterstart_ref_rpm_div10;
++    p[94] = oem_decel_fall_lookahead_ms10;
+ }
+ 
+ void oem_cal_reset() noexcept {
+@@ -423,6 +426,7 @@
+     oem_repeat_prime_window_s = 0u;
+     oem_crank_exit_blend_revs = 0u;
+     oem_afterstart_ref_rpm_div10 = 0u;
++    oem_decel_fall_lookahead_ms10 = 0u;
+     oem_hot_restart_min_clt_x10 = 0;
+     for (uint8_t i = 0u; i < kOemCrankCurvePts; ++i) {
+         oem_crank_decay_rev_axis[i] = 0u;
+--- a/src/engine/oem_cal.h
++++ b/src/engine/oem_cal.h
+@@ -106,6 +106,11 @@
+ extern uint8_t oem_afterstart_ref_rpm_div10;
+ bool oem_afterstart_by_revs_enabled() noexcept;
+ 
++// ── Saída do corte por queda rápida de rotação ──────────────────────────────
++// Antecedência em unidades de 10 ms: sai do corte quando a rotação prevista daqui a esse tempo ficaria abaixo da
++// rotação de saída. page0[450]. Desligado com 0 ou 0xFF (padrão).
++extern uint8_t oem_decel_fall_lookahead_ms10;
++
+ int16_t  oem_hot_restart_min_clt() noexcept;
+ // Fatores ×256 (256 = neutro, inclusive com a curva desligada ou neutra).
+ uint16_t oem_crank_decay_factor_q8(uint32_t revs_x1000) noexcept;
+--- a/test/run_all.cpp
++++ b/test/run_all.cpp
+@@ -92,6 +92,7 @@
+     test_fuel_calc_final_pw();
+     test_fuel_corr_functions();
+     test_fuel_decel_cut();
++    test_fuel_decel_fall_exit();
+     test_fuel_decel_cut_gates();
+     test_fuel_inj_duty_protection();
+     test_fuel_baro();
+--- a/test/suite_registry.h
++++ b/test/suite_registry.h
+@@ -63,6 +63,7 @@
+ void test_fuel_calc_final_pw(void);
+ void test_fuel_corr_functions(void);
+ void test_fuel_decel_cut(void);
++void test_fuel_decel_fall_exit(void);
+ void test_fuel_baro(void);
+ void test_ign_iat_correction(void);
+ void test_ign_clt_correction(void);
+--- a/test/test_fuel.cpp
++++ b/test/test_fuel.cpp
+@@ -9,6 +9,7 @@
+ #include <cmath>
+ #include <initializer_list>
+ 
++#include "engine/oem_cal.h"
+ #include "engine/etb_control.h"
+ #include "hal/etb_driver.h"
+ #include "engine/torque_manager.h"
+@@ -107,6 +108,163 @@
+     fuel_decel_cut_reset();
+ }
+ 
++namespace {
++// Roda o motor dente a dente: a rotacao cai drop_rpm_s; a compressao ondula +-ripple a cada 180 graus e cada
++// posicao de dente tem um erro fixo. Devolve o que o corte decidiu a cada dente.
++struct FallRun {
++    double rpm, t_ms = 0.0;
++    uint16_t tooth = 0u;
++    bool cut = false;
++    uint32_t entries = 0u, exits = 0u;
++    double exit_rpm = 0.0;
++    uint8_t slow_teeth = 0u;   // tranco: esses dentes de um trecho saem 15% mais longos
++    void run(double drop_rpm_s, double ms, double ripple, uint16_t tps = 0u) {
++        const double end = t_ms + ms;
++        while (t_ms < end && rpm > 300.0) {
++            const double angle = tooth * 6.0 * 3.14159265358979 / 180.0;
++            const double inst = rpm * (1.0 + ripple * __builtin_sin(2.0 * angle));
++            const double err = 1.0 + 0.01 * ((tooth * 7u) % 5u) - 0.02;
++            const double dt_ms = 1000.0 / inst;   // 6 graus
++            const double span = (tooth == 0u) ? 3.0 : 1.0;
++            double extra = 1.0;
++            if (slow_teeth != 0u && (tooth % 30u) == (28u - slow_teeth)) {
++                extra = 1.15;
++                --slow_teeth;
++            }
++            t_ms += dt_ms * span;
++            rpm -= drop_rpm_s * dt_ms * span / 1000.0;
++            fuel_decel_fall_on_tooth(true, tooth, static_cast<uint32_t>(dt_ms * span * err * extra * 1.0e6));
++            fuel_decel_cut_notify_time(static_cast<uint32_t>(t_ms));
++            const bool now = fuel_decel_cut_update(static_cast<uint32_t>(rpm * 10.0), tps, 800);
++            if (now && !cut) { ++entries; }
++            if (!now && cut) { ++exits; exit_rpm = rpm; }
++            cut = now;
++            tooth = static_cast<uint16_t>((tooth + 1u) % 58u);
++        }
++    }
++};
++FallRun fall_start(double rpm, uint8_t look_ms10) {
++    fuel_decel_fall_on_tooth(false, 0u, 0u);
++    fuel_decel_cut_reset();
++    oem_decel_fall_lookahead_ms10 = look_ms10;
++    FallRun r{rpm};
++    r.run(0.0, 400.0, 0.03);
++    return r;
++}
++}  // namespace
++
++void test_fuel_decel_fall_exit(void) {
++    section("fuel_calc: saida antecipada do corte por queda de rotacao");
++    const double exit_rpm = decel_cut_exit_rpm_x10 / 10.0;   // 1200
++
++    FallRun r = fall_start(3000.0, 0u);
++    r.run(4000.0, 600.0, 0.03);
++    CHECK_TRUE(r.entries == 1u && r.exits == 1u && r.exit_rpm < exit_rpm && r.exit_rpm > exit_rpm - 40.0,
++               "desligado: sai na rotacao de saida, como antes");
++
++    r = fall_start(2500.0, 0xFFu);
++    r.run(4000.0, 500.0, 0.03);
++    CHECK_TRUE(r.exit_rpm < exit_rpm, "0xFF tambem e desligado");
++
++    r = fall_start(2500.0, 20u);   // 200 ms
++    CHECK_TRUE(r.cut, "rotacao constante com ondulacao e erro de dente: segue cortando");
++    CHECK_EQ(r.exits, 0u, "e nao saiu nenhuma vez");
++    r.run(100.0, 3000.0, 0.05);
++    CHECK_TRUE(r.cut && r.exits == 0u, "queda lenta acima da margem: segue cortando");
++
++    r = fall_start(1600.0, 20u);
++    r.slow_teeth = 27u;
++    r.run(0.0, 300.0, 0.0);
++    CHECK_TRUE(r.slow_teeth == 0u && r.cut && r.exits == 0u, "um trecho lento isolado nao tira do corte");
++
++    r = fall_start(2500.0, 20u);
++    r.run(2000.0, 900.0, 0.03);
++    CHECK_TRUE(r.exit_rpm > exit_rpm + 250.0 && r.exit_rpm < exit_rpm + 450.0,
++               "queda de 2000 rpm/s com 200 ms: sai perto de 400 rpm antes");
++    CHECK_TRUE(!r.cut && r.entries == 1u && r.exits == 1u, "sem voltar a cortar enquanto cai");
++
++    r = fall_start(5000.0, 100u);   // 1 s de antecedencia: a margem pararia em 500 rpm
++    r.run(3000.0, 1500.0, 0.0);
++    CHECK_TRUE(r.exit_rpm <= exit_rpm + 500.0 && r.exit_rpm > exit_rpm + 400.0, "teto da margem: 500 rpm");
++
++    r = fall_start(3000.0, 20u);
++    r.run(2500.0, 540.0, 0.0);
++    CHECK_FALSE(r.cut, "saiu pela queda");
++    r.run(300.0, 200.0, 0.0);
++    CHECK_TRUE(r.rpm > decel_cut_entry_rpm_x10 / 10.0, "ainda acima da rotacao de entrada");
++    CHECK_TRUE(!r.cut && r.entries == 1u, "queda que so ficou mais lenta: travado");
++    r.run(0.0, 300.0, 0.0);
++    CHECK_TRUE(r.cut, "parou de cair: volta a cortar");
++
++    r = fall_start(3000.0, 20u);
++    r.run(2500.0, 540.0, 0.0);
++    r.run(300.0, 100.0, 0.0, 100u);   // pedal aberto
++    r.run(300.0, 40.0, 0.0);
++    CHECK_TRUE(r.cut, "o pedal solta a trava");
++
++    // Com a rampa de retorno ligada, a saida pela queda entrega o combustivel inteiro de uma vez.
++    const uint16_t ramp_was = decel_cut_ramp_ms;
++    decel_cut_ramp_ms = 500u;
++    r = fall_start(2500.0, 20u);
++    r.run(2000.0, 500.0, 0.0);
++    CHECK_FALSE(r.cut, "saiu pela queda com rampa ligada");
++    CHECK_EQ(fuel_decel_cut_ramp_pw(1000u, 2u), 1000u, "sem rampa na saida pela queda");
++    CHECK_EQ(fuel_decel_cut_ramp_frac_q8(), 255u, "nem retardo de desaceleracao pendurado");
++    decel_cut_ramp_ms = ramp_was;
++
++    // Pelo gancho do CKP, com o detector de falha de ignicao inibido (como durante o corte): a medida continua.
++    r = fall_start(2500.0, 20u);
++    misfire_set_all_inhibit(true);
++    ems::drv::CkpSwSnapshot sn{};
++    sn.state = ems::drv::SyncState::FULL_SYNC;
++    double rpm = 2500.0, t_ms = r.t_ms;
++    bool cut = true;
++    for (uint32_t i = 0u; cut && rpm > 800.0; ++i) {
++        sn.tooth_index = static_cast<uint16_t>(i % 58u);
++        const double dt_ms = 1000.0 / rpm;
++        const double span = (sn.tooth_index == 0u) ? 3.0 : 1.0;
++        t_ms += dt_ms * span;
++        rpm -= 2000.0 * dt_ms * span / 1000.0;
++        sn.tooth_period_ns = static_cast<uint32_t>(dt_ms * span * 1.0e6);
++        ems::drv::misfire_on_tooth(sn);
++        fuel_decel_cut_notify_time(static_cast<uint32_t>(t_ms));
++        cut = fuel_decel_cut_update(static_cast<uint32_t>(rpm * 10.0), 0u, 800);
++    }
++    misfire_set_all_inhibit(false);
++    CHECK_TRUE(!cut && rpm > exit_rpm + 250.0, "a queda e medida com o detector inibido");
++
++    // Sem sincronismo a medida cai; um corte novo nao herda a queda de antes.
++    r = fall_start(2500.0, 20u);
++    r.run(2000.0, 200.0, 0.0);
++    fuel_decel_fall_on_tooth(false, 0u, 0u);
++    fuel_decel_cut_reset();
++    r.cut = false;
++    CHECK_TRUE(fuel_decel_cut_update(15500u, 0u, 800), "perda de sincronismo: medida invalida, entra normal");
++
++    // Medida parada (dentes deixam de chegar) vence em 200 ms.
++    r = fall_start(2500.0, 20u);
++    r.run(2000.0, 300.0, 0.0);
++    fuel_decel_cut_reset();
++    fuel_decel_cut_notify_time(10000u);
++    CHECK_FALSE(fuel_decel_cut_update(15500u, 0u, 800), "medida recente: nao entra");
++    fuel_decel_cut_notify_time(10300u);
++    CHECK_TRUE(fuel_decel_cut_update(15500u, 0u, 800), "medida velha: ignorada");
++
++    // page0[450].
++    oem_cal_reset();
++    uint8_t page0[kOemPage0End] = {};
++    page0[450] = 25u;
++    oem_apply_page0(page0, sizeof(page0));
++    CHECK_EQ(oem_decel_fall_lookahead_ms10, 25u, "page0[450]");
++    uint8_t back[kOemPage0End] = {};
++    oem_serialize_to_page0(back, sizeof(back));
++    CHECK_EQ(back[450], 25u, "exporta 450");
++    oem_cal_reset();
++    CHECK_EQ(oem_decel_fall_lookahead_ms10, 0u, "padrao desligado");
++    fuel_decel_fall_on_tooth(false, 0u, 0u);
++    fuel_decel_cut_reset();
++}
++
+ void test_fuel_decel_cut_gates(void) {
+     section("fuel_calc: DFCO gates de MAP e troca de marcha (FOME #485/#487)");
+     // Gate de MAP: com threshold, só corta em vácuo real.
+--- a/tools/openems_dash/protocol.py
++++ b/tools/openems_dash/protocol.py
+@@ -772,6 +772,7 @@
+     ("repeat_prime_window_s",       447, 1, "B", 1.0),   # s after an aborted start; 0 = off
+     ("crank_exit_blend_revs",       448, 1, "B", 1.0),   # revs to blend crank fuel into running fuel; 0 = off
+     ("afterstart_ref_rpm",          449, 1, "B", 10.0),  # reference rpm: afterstart lasts revs; 0 = by time
++    ("decel_fall_lookahead_ms",     450, 1, "B", 10.0),  # leave decel cut early on fast rpm drop; 0 = off
+ ]
+ 
+ FIELD_PAGES = {0: PAGE0_FIELDS, 5: PAGE5_FIELDS, 6: PAGE6_FIELDS, 7: PAGE7_FIELDS}
+@@ -808,6 +809,7 @@
+     (0, "repeat_prime_window_s"): (0, 254),
+     (0, "crank_exit_blend_revs"): (0, 254),
+     (0, "afterstart_ref_rpm"): (0, 2540),
++    (0, "decel_fall_lookahead_ms"): (0, 1000),
+     (0, "hot_restart_min_clt_x10"): (0.0, 150.0),
+     (0, "knock_mode"): (0, 1),
+     (0, "knock_event_threshold"): (0, 16),
+--- a/tools/ts/openems.ini
++++ b/tools/ts/openems.ini
+@@ -229,6 +229,7 @@
+       repeatPrimeWindowS  = scalar, U08, 447, "s",      1.0, 0, 0, 254, 0
+       crankExitBlendRevs  = scalar, U08, 448, "rev",    1.0, 0, 0, 254, 0
+       afterstartRefRpm    = scalar, U08, 449, "RPM",    10.0, 0, 0, 2540, 0
++      decelFallLookahead  = scalar, U08, 450, "ms",     10.0, 0, 0, 1000, 0
+       crankExtEnable      = bits,   U08, 364, [0:1], "Off", "Decay by revs", "Hot restart", "Both"
+       restartWindowS      = scalar, U16, 366, "s",      1.0, 0, 0, 7200, 0
+       hotRestartMinClt    = scalar, S16, 368, "C",      0.1, 0, 0, 150, 1
+@@ -573,6 +574,7 @@
+       field = "Retry within (0 = off)",     repeatPrimeWindowS
+       field = "Crank to run blend (0 = off)", crankExitBlendRevs
+       field = "Afterstart by revs at (0 = by time)", afterstartRefRpm
++      field = "Decel cut early exit (0 = off)", decelFallLookahead
+       field = "Hot restart: stop within (0 = CLT only)", restartWindowS
+       field = "Hot restart: CLT from (0 = 90 C)", hotRestartMinClt
+ 

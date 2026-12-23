@@ -23,6 +23,8 @@
 #include <random>
 extern "C" uint8_t ecu_sched_get_ign_inhibit_mask(void) { return 0; }
 extern "C" uint8_t ecu_sched_get_inj_inhibit_mask(void) { return 0; }
+// O detector repassa os dentes para o corte de desaceleração, que este simulador não usa.
+namespace ems::engine { void fuel_decel_fall_on_tooth(bool, uint16_t, uint32_t) noexcept {} }
 
 struct Case {
     double rpm = 2000, load = 60 /*Nm indicados medios*/, comp = 60 /*Nm compressao*/, jitter = 0.05 /*sigma combustao*/;
