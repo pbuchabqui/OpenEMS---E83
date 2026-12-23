@@ -14,16 +14,18 @@ Este arquivo só aponta para ele e lista o estado. Não copie decisões para cá
 - HAL do FMPLL (80 MHz) e do `FLASH_BIUCR` (escrita a partir da SRAM).
 - INTC (tabela de ISRs na SRAM, registro em tempo de execução) e base de tempo (tick pelo decrementer, `millis()`/`micros()` pelo TB).
 - `firmware/mpc5565/check.sh` cobre tudo isso.
-- Teste de link do OpenEMS (commit fixo, stubs no lugar da HAL): `firmware/openems_link/link_openems.sh`, com `OPENEMS_DIR`. Flash 208 KB, RAM 47 KB; não executável.
+- Teste de link do OpenEMS (commit fixo): `firmware/openems_link/link_openems.sh`, com `OPENEMS_DIR`. Flash 208 KB, RAM 47 KB; nunca rodou no chip.
 - Adaptador eTPU do agendador/CKP do OpenEMS: `firmware/openems_port/` (compilado e linkado; camada pura com teste de host; nunca rodou).
 - Driver do CAN (`firmware/openems_port/can_e83.cpp`, FlexCAN A, 500 kbps), com teste de host; pads desligados até a bancada.
-- `main` do OpenEMS portado: `firmware/openems_main/main_e83.cpp` (linkado; **não passa do boot**: os stubs que faltam reiniciam o chip).
+- `main` do OpenEMS portado: `firmware/openems_main/main_e83.cpp` (linkado; nunca rodou).
+- HAL inerte do que não tem driver (`firmware/openems_port/hal_inert_e83.cpp`: ETB, wastegate, GPIO e PWM auxiliares, flex fuel, A/C, SD, cache): nenhum substituto reinicia mais o chip, e o link falha se alguma função passar a chamar `e83_trap`. ETB: `init` falso (sem autocalibração); chave sempre ligada (com a retenção do relé habilitada, o desligamento não é visto); posição da wastegate 0 é lida como válida; o OpenEMS pode mostrar bomba ou ventoinha ligada sem nada acionado.
 
 ## Pendente (depende da bancada)
 
 - Matriz de continuidade: CKP → eTPUA[0], KNOCK em eTPUA[26..31], pads de FUEL/SPARK.
 - Frequência do cristal (`E83_XTAL_HZ`) e grade de velocidade do chip.
 - Teste de censura/JTAG antes de qualquer gravação; backup completo, com o *shadow block*.
+- **Na primeira energização, borboleta, bomba de combustível e relés desconectados:** a HAL inerte não aciona pino nenhum, inclusive nas rotinas de estado seguro, e os pinos ficam como saem do reset.
 - Antes da primeira gravação, ler a seção 1 de [errata_mpc5565.md](errata_mpc5565.md) (BAM, energização, clock mínimo da Flash).
 
 ## Próximo no firmware
@@ -40,7 +42,7 @@ Este arquivo só aponta para ele e lista o estado. Não copie decisões para cá
 
 Em ordem. Tudo com teste de host; nada disso prova o comportamento no chip.
 
-1. **Trocar os stubs que reiniciam o chip por drivers inertes** (GPIO auxiliar, PWM, ETB, wastegate, flex fuel, A/C, SD, cache). Cada stub de `firmware/openems_link/e83_openems_stubs.cpp` chama `e83_trap()`, e o boot passa por vários (`etb_driver_pins_safe_early`, `ac_request_init`, `flex_fuel_init`, `auxiliaries_init`): com a placa, o firmware reiniciaria sem parar e nem UART nem ADC seriam testáveis. Os drivers não acionam pino e devolvem ausência ou falha, nunca valor de aparência saudável. Resolver junto: o que o `main` faz com `etb_driver_init` falso, qual leitura da chave não dispara desligamento, e auditar no ELF que o HAL não chega mais ao `e83_trap`.
+1. ~~Stubs que reiniciavam o chip~~. **Feito** (HAL inerte, acima).
 2. **Suíte do OpenEMS em PowerPC big-endian** (`qemu-ppc`, instalado): o código nasceu em ARM little-endian; pega erro de ordem de bytes. Não testa periférico.
 3. **Detonação sem entrada:** quem abre a janela (`knock_window_open`) é o agendador do STM32, fora do link. A proteção está inativa (sem diagnóstico falso). A janela pelo eTPU KNOCK e a amostragem dá para escrever; sensor e pino dependem da placa, limiar do motor.
 4. **Lacunas da comparação com a MS42 no motor** (M4 a M10, ver [comparacao_openems_ms42.md](comparacao_openems_ms42.md)): escrever e testar dá; calibrar exige motor. A M8 (sair do corte de desaceleração com a rotação caindo depressa) é a primeira candidata, por evitar o motor morrer.

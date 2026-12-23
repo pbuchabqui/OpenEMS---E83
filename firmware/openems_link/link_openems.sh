@@ -3,8 +3,8 @@
 #
 # Compila os fontes de engine/drv/app do OpenEMS (os mesmos 40 da passada 1 do tools/mpc5674_check.sh do OpenEMS:
 # ENGINE_SRC + DRV_SRC + APP_SRC do Makefile, menos o backend TIM5 ecu_sched.cpp e ckp.cpp) com as flags da E83 e
-# linka com o crt0 + HAL da E83 + eTPU + o adaptador eTPU do CKP/agendador (firmware/openems_port/) + stubs da HAL
-# que falta (e83_openems_stubs.cpp, que reiniciam o chip se rodarem). Mede
+# linka com o crt0 + HAL da E83 + eTPU + o adaptador eTPU do CKP/agendador (firmware/openems_port/) + a HAL inerte
+# do que ainda nao tem driver (openems_port/hal_inert_e83.cpp, que nao toca em pino). Mede
 # Flash e RAM contra 2 MB e 80 KB e audita as instrucoes contra o e200z6 (mesma auditoria do check.sh).
 #
 # O OpenEMS vem de um commit fixo (OPENEMS_COMMIT), extraido com git archive: edicoes nao commitadas no repo do
@@ -75,7 +75,9 @@ for s in $srcs; do
     objs="$objs $o"; n=$((n + 1))
 done
 echo "link-openems: OpenEMS $COMMIT: $n fontes de engine/drv/app compilados (backend TIM5 fora: $SYNC_SRCS)"
-"$CXX" $CXXFL -Werror -c e83_openems_stubs.cpp -o "$OUT/obj/stubs.o" || bad "e83_openems_stubs.cpp nao compila"
+"$CXX" $CXXFL -Werror -c ../openems_port/hal_inert_e83.cpp -o "$OUT/obj/hal_inert.o" || bad "hal_inert_e83.cpp nao compila"
+"${HOSTCXX:-g++}" -std=c++17 -Wall -Wextra -Werror -DEMS_HOST_TEST -I"$OE/src" ../openems_port/test_hal_inert_e83.cpp \
+    ../openems_port/hal_inert_e83.cpp -o "$OUT/t_hal_inert" && "$OUT/t_hal_inert" || bad "teste de host da HAL inerte"
 
 # E83: crt0, runtime, HAL e eTPU (mesmos fontes do check.sh).
 "$CC" $ARCH -Wa,-mregnames -x assembler-with-cpp -I"$MPC" -c "$MPC/crt0.S" -o "$OUT/obj/crt0.o" || bad "crt0.S"
@@ -222,7 +224,7 @@ grep -qi 'stm32h562' "$MAIN" && bad "main_e83.cpp menciona stm32h562"
     -T "$MPC/mpc5565_e83.ld" -Wl,--no-undefined -Wl,-Map,"$OUT/e83_openems.map" \
     "$OUT/obj/crt0.o" "$OUT/obj/rt.o" "$OUT/obj/clock.o" "$OUT/obj/flash_biu.o" "$OUT/obj/intc.o" "$OUT/obj/timebase.o" \
     "$OUT/obj/watchdog.o" "$OUT/obj/sysinfo.o" "$OUT/obj/flash_nvm.o" "$OUT/obj/nvm_log.o" "$OUT/obj/nvm_e83.o" "$OUT/obj/can_e83.o" "$OUT/obj/uart.o" "$OUT/obj/uart_e83.o" "$OUT/obj/adc_e83.o" \
-    "$E"/etpu_*.o "$OUT/obj/main.o" "$OUT/obj/etpu_port.o" "$OUT/obj/stubs.o" $objs -lgcc -o "$OUT/e83_openems.elf" 2> "$OUT/link.err" \
+    "$E"/etpu_*.o "$OUT/obj/main.o" "$OUT/obj/etpu_port.o" "$OUT/obj/hal_inert.o" $objs -lgcc -o "$OUT/e83_openems.elf" 2> "$OUT/link.err" \
     || { bad "link: $(grep -m5 -E 'error|undefined|ASSERT|orphan|overflow' "$OUT/link.err" | tr '\n' ' ')"; exit 1; }
 
 u=$("$NM" -u "$OUT/e83_openems.elf"); [ -z "$u" ] || bad "indefinidos: $u"
@@ -247,6 +249,12 @@ done
 
 # O simulador da falha de ignicao nao roda aqui (lento); so se confere que ainda compila.
 BUILD_DIR="$(dirname "$OUT")" bash "$HERE/sim_misfire/run.sh" --compila || bad "sim_misfire nao compila"
+# Nada alem do crt0 (vetores de excecao e retorno do main) pode chegar ao e83_trap: ja houve HAL que reiniciava o chip.
+trappers=$("$OBJDUMP" -dC "$OUT/e83_openems.elf" \
+    | awk '/^[0-9a-f]+ <.*>:$/{fn=$2} /[[:space:]]b[a-z+-]*[[:space:]].*<e83_trap(\+0x[0-9a-f]+)?>/{print fn}' | sort -u)
+echo "$trappers" | grep -q '^<_start>:$' || bad "auditoria do e83_trap: nao achou nem o _start"
+extra=$(echo "$trappers" | grep -vE '^<(e83_trap|e83_dsi_isr|e83_vec_[a-z_]+|_start)>:$')
+[ -z "$extra" ] || bad "funcao que reinicia o chip (e83_trap): $(echo $extra)"
 # MAP e TPS so sao publicados pelo sensors_on_tooth: tem de haver quem o chame (ja faltou, e tudo passava).
 "$OBJDUMP" -d "$OUT/e83_openems.elf" | grep -qE '[[:space:]](b|bl)[[:space:]]+[0-9a-f]+ <_ZN3ems3drv16sensors_on_tooth[^+]*>$' \
     || bad "sensors_on_tooth sem chamador no ELF: MAP e TPS nao seriam atualizados"
@@ -280,5 +288,5 @@ ram=$((16#$(sz .data) + 16#$(sz .bss)))
 echo "link-openems: $(wc -l < "$OUT/mnem.txt") mnemonicos distintos, todos do e200z6: $([ -z "$fora" ] && echo sim || echo NAO)"
 echo "link-openems: Flash $flash B de $((2 * 1024 * 1024 - 64)) B ($((flash * 100 / (2 * 1024 * 1024)))%); RAM .data+.bss $ram B de $((80 * 1024 - 8 * 1024)) B fora a pilha de 8 KB ($((ram * 100 / (72 * 1024)))%)"
 echo "link-openems: $OUT/e83_openems.elf (mapa em $OUT/e83_openems.map)"
-[ "$fail" = 0 ] && echo "link-openems: OK (link e auditoria; adaptador eTPU no lugar do agendador/CKP, stubs no lugar da HAL; NAO executavel)"
+[ "$fail" = 0 ] && echo "link-openems: OK (link e auditoria; adaptador eTPU no lugar do agendador/CKP, HAL inerte onde falta driver; nunca rodou no chip)"
 exit $fail

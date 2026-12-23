@@ -1,8 +1,8 @@
 // =============================================================================
 // OpenEMS na E83 (MPC5565, e200z6 a 80 MHz): porte do src/main_stm32.cpp do commit fixado em
-// firmware/openems_link/OPENEMS_COMMIT. NAO EXECUTAVEL AINDA: compilado e linkado (link_openems.sh), mas a HAL
-// do chip (ADC, CAN, PWM, GPIO auxiliar, UART) ainda e stub que reinicia o chip (e83_openems_stubs.cpp).
-// No chip, o primeiro stub alcancado e o etb_driver_pins_safe_early (passo 1a).
+// firmware/openems_link/OPENEMS_COMMIT. NUNCA RODOU: compilado e linkado (link_openems.sh). O que ainda nao tem driver
+// (ETB, wastegate, GPIO e PWM auxiliares, flex fuel, A/C, SD) e HAL inerte (openems_port/hal_inert_e83.cpp): nao toca
+// em pino. Inerte nao e estado seguro: energizar com borboleta, bomba e reles desconectados ate o mapa de pinos.
 //
 // Mesma ordem de inicializacao e mesmos slots do laco (2/10/20/50/100/500 ms, comms e ETB a 2 ms) do original.
 // Desvios, todos marcados com "E83:" no codigo:
@@ -25,7 +25,7 @@
 //   - NVM: log de registros em L4/L5 (openems_port/nvm_e83.cpp, mpc5565/flash_nvm.c). e83_nvm_flash_init libera
 //     gravar e apagar so com o PLL travado (errata e605). A compactacao do log roda pelo mesmo caminho do flush
 //     adaptativo (motor parado ou compactacao em curso), sem mudar o laco.
-//   - Transporte: UART pela HAL generica (hal/uart.h, stub ate o driver do eSCI) e tuning pelo CAN
+//   - Transporte: UART pela HAL generica (hal/uart.h, driver do eSCI) e tuning pelo CAN
 //     (EMS_TUNING_CAN=1 no build); sem USB.
 // =============================================================================
 
