@@ -822,15 +822,15 @@ uint8_t ecu_sched_bench_pw_override_state(void) { return s_pw_locked ? 1u : 0u; 
 //     injetor ativo em nivel alto (o mesmo FS_ETPU_FUEL_FM0_ACTIVE_HIGH do etpu_init.c): ativo em baixo poria o
 //     injetor aberto na troca do pad;
 //   - eMIOS em modo MC conta a largura em us e o IRQ fecha; watchdog_poll e a retaguarda.
-void ecu_sched_fire_prime_pulse(uint32_t pw_us) {
-    if (pw_us == 0u) { return; }
+uint8_t ecu_sched_fire_prime_pulse(uint32_t pw_us) {
+    if (pw_us == 0u) { return 0u; }
     if (!kInjPadsVerified) {
         ++s_skipped_bench_pulses;
-        return;
+        return 0u;
     }
     if (!s_etpu_ready) {
         ++s_prime_refused;
-        return;
+        return 0u;
     }
     if (pw_us > kPrimeMaxUs) { pw_us = kPrimeMaxUs; }
     const uint32_t msr = e83_irq_save();
@@ -849,7 +849,7 @@ void ecu_sched_fire_prime_pulse(uint32_t pw_us) {
     if (mask == 0u) {
         ++s_prime_refused;
         e83_irq_restore(msr);
-        return;
+        return 0u;
     }
     s_prime_active = mask;
     s_prime_last_mask = mask;
@@ -868,6 +868,17 @@ void ecu_sched_fire_prime_pulse(uint32_t pw_us) {
     s_prime_deadline = ems::hal::engine_ticks() + pw_us * 125u / 2u + kPrimeBackstopMarginSched;
     ++s_prime_fired;
     e83_irq_restore(msr);
+    return 1u;
+}
+// O FUEL do eTPU so gera com FULL_SYNC (synced) e so chega ao injetor com os pads confirmados: em meio sincronismo
+// o laco pede injecao de partida e nada sai, e essa tentativa nao conta como abastecida.
+uint8_t ecu_sched_fuel_accepted(void) {
+    if (!kInjPadsVerified || !s_etpu_ready) { return 0u; }
+    const uint32_t msr = e83_irq_save();
+    refresh();
+    const bool accepted = synced() && (s_inj_inhibit & 0x0Fu) != 0x0Fu;
+    e83_irq_restore(msr);
+    return accepted ? 1u : 0u;
 }
 // Bancada: teste de saidas sem caminho no eTPU ainda. No-op contado (vem de comando da UI: nao reinicia).
 void ecu_sched_test_pulse_inj(uint8_t, uint32_t) { ++s_skipped_bench_pulses; }

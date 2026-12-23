@@ -25,5 +25,7 @@ suíte de host do próprio OpenEMS. O repositório original do OpenEMS não é a
   contra o período previsto, nunca disparava. Sempre ativo; limiar provisório, sem dados de motor.
 - `0010-saida-do-corte-por-queda-de-rotacao.patch`: o corte de desaceleração termina antes da rotação de saída quando a
   rotação cai depressa (M8, em parte; sem a função de interceptação). Desligado por padrão (page0[450]).
+- `0011-partida-so-conta-combustivel-que-saiu.patch`: a partida repetida (0001) só trata a tentativa como abastecida se o
+  agendador aceitou o prime ou está de fato injetando (M20). Sem efeito no STM32.
 
 Formato: `diff -u` com caminhos `a/` e `b/` (`patch -p1 -F0`).

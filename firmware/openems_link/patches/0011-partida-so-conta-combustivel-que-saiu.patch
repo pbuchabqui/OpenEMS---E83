@@ -1,0 +1,135 @@
+--- a/docs/fueling_system.md
++++ b/docs/fueling_system.md
+@@ -64,7 +64,7 @@
+ 
+ ### Partida repetida (só E83)
+ 
+-Depois de uma tentativa que recebeu combustível (prime entregue ou injeção de partida) e não pegou, o combustível do prime, sem o dead time, é multiplicado por `oem_repeat_prime_pct` (page0[446]) durante `oem_repeat_prime_window_s` (page0[447]), contados da parada, e as voltas do decaimento de partida continuam de onde pararam. Desligado por padrão (e com 0 ou 0xFF). O estado fica em RAM: um reset na partida volta ao prime inteiro. O prime é dado como entregue quando o agendador é chamado; se o backend o recusar, a redução vale mesmo assim. Sem calibração: pede motor.
++Depois de uma tentativa que recebeu combustível (prime que o agendador aceitou, ou injeção de partida com o agendador injetando) e não pegou, o combustível do prime, sem o dead time, é multiplicado por `oem_repeat_prime_pct` (page0[446]) durante `oem_repeat_prime_window_s` (page0[447]), contados da parada, e as voltas do decaimento de partida continuam de onde pararam. Desligado por padrão (e com 0 ou 0xFF). O estado fica em RAM: um reset na partida volta ao prime inteiro. O prime só conta se `ecu_sched_fire_prime_pulse` disser que abriu algum injetor, e a injeção de partida só conta se `ecu_sched_fuel_accepted` disser que o backend injeta naquele estado de sincronismo (o STM32 injeta já em meio sincronismo). Sem calibração: pede motor.
+ 
+ Com o MAP, o sensor de água ou o de temperatura do ar em falha, o cálculo usa uma estimativa (modelo de coletor, CLT estimada ou IAT de 25 °C), e nada se aprende sobre ela: LTFT (multiplicativo e aditivo), LEARN e X-τ ficam bloqueados. O STFT continua e é zerado quando o último sensor em falha volta. Os valores já aprendidos continuam aplicados.
+ 
+--- a/src/engine/ecu_sched.cpp
++++ b/src/engine/ecu_sched.cpp
+@@ -974,9 +974,26 @@
+     g_inj_watchdog_count = 0U;
+ }
+ 
+-void ecu_sched_fire_prime_pulse(uint32_t pw_us)
++#if defined(EMS_HOST_TEST)
++static uint8_t g_test_refuse_prime = 0U;
++static uint8_t g_test_refuse_fuel = 0U;
++void ecu_sched_test_refuse(uint8_t prime, uint8_t fuel) { g_test_refuse_prime = prime; g_test_refuse_fuel = fuel; }
++#endif
++
++uint8_t ecu_sched_fuel_accepted(void)
+ {
+-    if (pw_us == 0U) { return; }
++#if defined(EMS_HOST_TEST)
++    if (g_test_refuse_fuel != 0U) { return 0U; }
++#endif
++    return 1U;
++}
++
++uint8_t ecu_sched_fire_prime_pulse(uint32_t pw_us)
++{
++    if (pw_us == 0U) { return 0U; }
++#if defined(EMS_HOST_TEST)
++    if (g_test_refuse_prime != 0U) { return 0U; }
++#endif
+     if (pw_us > 30000U) { pw_us = 30000U; }
+     const uint32_t off_cnv = scheduler_counter() + ECU_SCHED_US_TO_TICKS(pw_us);
+     {
+@@ -987,6 +1004,7 @@
+     }
+     for (uint8_t i = 0U; i < 4U; ++i) { arm_channel(si::kInjCh[i], off_cnv, ECU_ACT_INJ_OFF); }
+     ++g_diag_prime_fired;
++    return 1U;
+ }
+ 
+ void ecu_sched_test_pulse_inj(uint8_t cyl, uint32_t pw_us)
+@@ -1372,6 +1390,7 @@
+ #if defined(EMS_HOST_TEST)
+ void ecu_sched_test_reset(void)
+ {
++    g_test_refuse_prime = 0U; g_test_refuse_fuel = 0U;
+     g_late_event_count = 0U; g_cycle_schedule_drop_count = 0U; g_calibration_clamp_count = 0U;
+     g_presync_enable = 1U; g_presync_inj_auto = 0U; si::g_presync_inj_mode = ECU_PRESYNC_INJ_SEMI_SEQUENTIAL; g_presync_ign_mode = ECU_PRESYNC_IGN_WASTED_SPARK;
+     g_hook_prev_valid = 0U; g_hook_prev_tooth = 0U;
+--- a/src/engine/ecu_sched.h
++++ b/src/engine/ecu_sched.h
+@@ -155,7 +155,11 @@
+ // e a faísca sai no instante programado, mesmo sem SPARK na fila ainda.
+ void ecu_sched_set_ign_inhibit_mask(uint8_t mask);
+ uint8_t ecu_sched_get_ign_inhibit_mask(void);
+-void ecu_sched_fire_prime_pulse(uint32_t pw_us);
++// 1 = algum injetor abriu; 0 = o backend recusou e nada foi injetado.
++uint8_t ecu_sched_fire_prime_pulse(uint32_t pw_us);
++// 1 = com o sincronismo atual o backend injeta de fato o que o laco manda (o STM32 injeta ja em meio sincronismo;
++// outro backend pode so injetar em FULL_SYNC). So a contabilidade da partida usa isto.
++uint8_t ecu_sched_fuel_accepted(void);
+ 
+ // Bench protocol: next commit_calibration applies PW then locks (override=1).
+ // Prefer this over poking g_inj_pw_override via raw symbol linkage.
+@@ -223,6 +227,7 @@
+ 
+ #if defined(EMS_HOST_TEST)
+ void ecu_sched_test_reset(void);
++void ecu_sched_test_refuse(uint8_t prime, uint8_t fuel);   // simula um backend que recusa (zerado no reset)
+ uint8_t ecu_sched_test_angle_table_size(void);
+ uint8_t ecu_sched_test_get_angle_event(uint8_t index,
+                                        uint8_t *tooth,
+--- a/src/engine/engine_calc.cpp
++++ b/src/engine/engine_calc.cpp
+@@ -392,7 +392,8 @@
+         g_rev_limit_active || fuel_protect_cut || half_fuel_lockout ||
+         fuel_inj_duty_cut_active();
+     // O flood clear corta a injeção sem entrar em fuel_cut_active: tem de ser testado à parte.
+-    if (qc.cranking && (full_sync || allow_half_crank_batch) && !flood_clear && !fuel_cut_active) {
++    if (qc.cranking && (full_sync || allow_half_crank_batch) && !flood_clear && !fuel_cut_active &&
++        ::ecu_sched_fuel_accepted() != 0u) {
+         quick_crank_notify_fuel();
+     }
+ 
+@@ -651,8 +652,7 @@
+         ? 0u
+         : quick_crank_consume_prime();
+     if (prime_pw != 0u && !output_test_active()) {
+-        ::ecu_sched_fire_prime_pulse(prime_pw);
+-        quick_crank_notify_fuel();
++        if (::ecu_sched_fire_prime_pulse(prime_pw) != 0u) { quick_crank_notify_fuel(); }
+     } else if (prime_blocked) {
+         // Drop pending prime so protect/flood cannot fire after condition clears mid-tooth.
+         static_cast<void>(quick_crank_consume_prime());
+--- a/test/test_engine_calc.cpp
++++ b/test/test_engine_calc.cpp
+@@ -538,6 +538,29 @@
+     stopped(t);
+     run(t, 0.2, 250u, 95u, 1000u, ems::drv::SyncState::FULL_SYNC);
+     CHECK_EQ(next_prime(t), full, "flood clear in full sync: no fuel, full prime");
++    // Backend que recusa o prime e so injeta depois de sincronizar: tentativa sem combustivel nao reduz o seguinte.
++    quick_crank_reset();
++    engine_calc_reset();
++    stopped(t);
++    ecu_sched_test_refuse(1u, 1u);
++    three_teeth();
++    in = input_at(t, 200u, 95u, 0u, ems::drv::SyncState::WAIT_GAP);
++    in.snap.rpm_x10 = 0u;
++    engine_calc_step(in);
++    run(t, 0.2, 250u, 95u, 0u, ems::drv::SyncState::HALF_SYNC);
++    CHECK_EQ(next_prime(t), full, "prime refused and nothing injected in half sync: full prime");
++    // O mesmo, mas a injecao de partida acontece em FULL_SYNC.
++    quick_crank_reset();
++    engine_calc_reset();
++    stopped(t);
++    ecu_sched_test_refuse(1u, 0u);
++    three_teeth();
++    in = input_at(t, 200u, 95u, 0u, ems::drv::SyncState::WAIT_GAP);
++    in.snap.rpm_x10 = 0u;
++    engine_calc_step(in);
++    run(t, 0.2, 250u, 95u, 0u, ems::drv::SyncState::FULL_SYNC);
++    CHECK_TRUE(next_prime(t) < full, "prime refused but cranking fuel in full sync: reduced");
++    ecu_sched_test_refuse(0u, 0u);
+     tables_restore();
+     oem_cal_reset();
+     quick_crank_reset();

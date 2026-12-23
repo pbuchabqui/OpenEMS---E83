@@ -60,7 +60,7 @@ Em ordem. Tudo com teste de host; nada disso prova o comportamento no chip.
 
    **Conclusão no modelo:** a função `0010` reduz as mortes, mas não as zera com 100 a 500 ms; elevar entrada e saída do corte em 200 rpm zera, sem código (já é calibrável). Preferir isso e deixar a `0010` desligada. **Defeito da `0010`:** com oscilação de ±20 a ±50 rpm na transmissão e rotação perto da saída, ela liga e desliga o corte várias vezes por segundo, porque a trava solta quando a queda medida chega a zero; corrigir antes de qualquer uso. Uma primeira versão deste simulador (commit `ad3c045`) tinha um erro que fazia o motor queimar durante o corte em metade dos casos, e a conclusão dela não vale.
 
-5. **M20** (obrigatória antes de ligar a M1), M11 e M19: menores.
+5. ~~M20~~ **feita** (patch `0011`): a M1 não depende mais dela, mas continua desligada (faltam pads dos injetores confirmados, nível do came e calibração em motor). Restam M11 e M19, menores.
 
 **Só com a placa ou o carro:** mapa de pinos, cristal, A2, A3, A6, M12, acionamento real de ETB, PWM e GPIO, limiar da falha de ignição.
 

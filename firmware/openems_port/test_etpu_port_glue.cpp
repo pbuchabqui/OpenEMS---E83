@@ -242,7 +242,8 @@ int main() {
         EXPECT_EQ(ems::drv::ckp_stall_poll(0u), false);
         EXPECT_EQ(ems::drv::ckp_crank_active(0u), false);
         ecu_sched_on_stall();
-        ecu_sched_fire_prime_pulse(4000u);
+        EXPECT_EQ(ecu_sched_fire_prime_pulse(4000u), 0u);
+        EXPECT_EQ(ecu_sched_fuel_accepted(), 0u);
         EXPECT_EQ(fake::get_states_calls, 0);
         EXPECT_EQ(fake::sum(fake::fuel_cfg_calls) + fake::sum(fake::spark_calls), 0);
         EXPECT_EQ(fake::ev.size(), 0u);
@@ -300,13 +301,14 @@ int main() {
     // Pedido do OpenEMS em meio sincronismo: came de nivel nao confirmado (kUnknown) -> os 4. Ordem: PCR para
     // GPIO e depois GPDO = 1 em cada pad; eMIOS com o A escrito em modo GPIO e MC por ultimo.
     fake::ev.clear();
-    ecu_sched_fire_prime_pulse(12000u);
+    EXPECT_EQ(ecu_sched_fuel_accepted(), 0u);       // meio sincronismo: o FUEL nao gera
+    EXPECT_EQ(ecu_sched_fire_prime_pulse(12000u), 1u);
     EXPECT_EQ(ev_is(ev_prime_on(0x0Fu, 12000u)), true);
     EXPECT_EQ(prime_diag().fired, 1u);
     EXPECT_EQ(prime_diag().active_mask, 0x0Fu);
     // Outro pedido com o prime ativo: recusado, nada escrito.
     fake::ev.clear();
-    ecu_sched_fire_prime_pulse(12000u);
+    EXPECT_EQ(ecu_sched_fire_prime_pulse(12000u), 0u);
     EXPECT_EQ(fake::ev.size(), 0u);
     EXPECT_EQ(prime_diag().refused, 2u);
     // IRQ do eMIOS: para o canal, e por pad GPDO = 0 antes de devolver ao eTPU.
@@ -346,7 +348,7 @@ int main() {
     EXPECT_EQ(prime_diag().active_mask, 0u);
     ecu_sched_set_inj_inhibit_mask(0x0Fu);
     const uint32_t refused0 = prime_diag().refused;
-    ecu_sched_fire_prime_pulse(4000u);
+    EXPECT_EQ(ecu_sched_fire_prime_pulse(4000u), 0u);
     EXPECT_EQ(prime_diag().refused, refused0 + 1u);
     ecu_sched_set_inj_inhibit_mask(0u);
     // Grupo pelo nivel do came travado no IRQ da falha, nao no disparo. Came alto = PHASE_A; no IRQ (dente da
@@ -368,7 +370,7 @@ int main() {
     e83_prime_set_cam_level(0u);
     // Sem pedido (pw 0) nada acontece; teste de saidas fecha um prime ativo.
     fake::ev.clear();
-    ecu_sched_fire_prime_pulse(0u);
+    EXPECT_EQ(ecu_sched_fire_prime_pulse(0u), 0u);
     EXPECT_EQ(fake::ev.size(), 0u);
     ecu_sched_fire_prime_pulse(4000u);
     ecu_sched_test_all_outputs_safe();
@@ -440,9 +442,14 @@ int main() {
     commit(100, 62500u, 125000u);
     EXPECT_EQ(fake::spark_max_last[2], 120000u);
 
+    // FULL_SYNC: o FUEL injeta, salvo com os quatro cortados.
+    EXPECT_EQ(ecu_sched_fuel_accepted(), 1u);
+    ecu_sched_set_inj_inhibit_mask(0x0Fu);
+    EXPECT_EQ(ecu_sched_fuel_accepted(), 0u);
+    ecu_sched_set_inj_inhibit_mask(0u);
     // Prime em FULL_SYNC: recusado (o FUEL ja injeta; trocar o pad cortaria um pulso).
     fake::ev.clear();
-    ecu_sched_fire_prime_pulse(4000u);
+    EXPECT_EQ(ecu_sched_fire_prime_pulse(4000u), 0u);
     EXPECT_EQ(fake::ev.size(), 0u);
     // Prime em PRE_FULL_SYNC que atravessa a entrada em FULL_SYNC: o FUEL dos cilindros no prime fica desligado
     // enquanto o pad esta em GPIO e volta no commit seguinte ao fim.
