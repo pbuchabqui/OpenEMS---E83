@@ -22,11 +22,7 @@ Este arquivo só aponta para ele e lista o estado. Não copie decisões para cá
 
 ## Pendente (depende da bancada)
 
-- Matriz de continuidade: CKP → eTPUA[0], KNOCK em eTPUA[26..31], pads de FUEL/SPARK.
-- Frequência do cristal (`E83_XTAL_HZ`) e grade de velocidade do chip.
-- Teste de censura/JTAG antes de qualquer gravação; backup completo, com o *shadow block*.
-- **Na primeira energização, borboleta, bomba de combustível e relés desconectados:** a HAL inerte não aciona pino nenhum, inclusive nas rotinas de estado seguro, e os pinos ficam como saem do reset.
-- Antes da primeira gravação, ler a seção 1 de [errata_mpc5565.md](errata_mpc5565.md) (BAM, energização, clock mínimo da Flash).
+A ordem de trabalho, os portões e o que falta no código estão em **[bancada.md](bancada.md)**.
 
 ## Próximo no firmware
 

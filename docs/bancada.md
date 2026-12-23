@@ -1,0 +1,112 @@
+# Roteiro de bancada (E83)
+
+Ordem de trabalho para quando houver uma placa. **Nada daqui foi executado.** O roteiro só ordena e aponta: as decisões e os números estão no [plano](../public/assets/aistudio/planejamento_baremetal_mpc5565_e83_v2_8ca42f3e.md), nas [erratas](errata_mpc5565.md) e nos cabeçalhos citados. Onde não há fonte para um limite, está escrito **a definir**.
+
+Este repositório é público: o backup da GM, a senha, o VIN e dados de imobilizador não entram no git.
+
+## O que falta no código antes de começar
+
+| Falta | Trava |
+|---|---|
+| **Imagem de bancada gravável.** O `main` do `check.sh` só serve à verificação estática; o `link_openems.sh` usa um cristal fixo de 8 MHz e não recebe os portões; não há receita que gere um firmware com os valores medidos | etapa 3 em diante |
+| **Serviço do watchdog externo (SBC).** Nenhum código o atende: a placa pode reiniciar em ciclo com o resto certo (plano, 1.3) | etapa 3 |
+| **Pads de CRANK, CAM e SPARK.** `ECU_Hardware_Init` não os configura. `E83_PINOUT_CONFIRMADO` só cala um aviso, não configura pino | etapas 7 e 8 |
+| **Drivers de ETB, wastegate, GPIO, PWM e relés** (hoje HAL inerte) e o SPI dos drivers inteligentes, se a placa os usar | etapa 8 |
+| **Janela e amostragem de detonação** (`knock_window_open` não tem quem chame) | etapa 9 |
+
+## Regras que valem o tempo todo
+
+- **Cargas desconectadas** até a etapa que as libera: borboleta, bomba de combustível, relés, **bicos e bobinas**. A HAL inerte não coloca pino nenhum em estado seguro, e pela errata e1528 saídas podem ir a nível alto enquanto a alimentação sobe.
+- **Nunca apagar antes de um programa dar certo** (etapa 5).
+- **Nunca apagar o *shadow block*.** Se for inevitável, leia antes o plano, 1.1: apagado, o chip fica censurado.
+- Abaixo de 25 MHz não se grava nem apaga a Flash (errata e605): um carregador via BAM sobe o PLL antes.
+- Depurando por JTAG: monte com `-DE83_TRAP_HANG`. Parar no depurador não para o watchdog do núcleo, e a placa reinicia (`mpc5565/watchdog.h`).
+
+## 0. Preparação
+
+Fonte com limite de corrente (valor **a definir** pela medição do consumo com o módulo original), osciloscópio, adaptador CAN, adaptador serial de 3,3 V, depurador com o conector de 14 pinos (plano, 1.2), gerador de roda 60-2 com came.
+
+## 1. Medir sem gravar nada, com o firmware da GM ainda no chip
+
+Depois de apagar, essa referência some.
+
+- **Cristal:** frequência. O `clock.h` aceita 8, 10, 16 e 20 MHz. Outro valor: **parar** e rever o `clock.h`. Acima de 16 MHz, rever também a nota de primeira gravação nas erratas.
+- **SBC:** qual CI, que sinal ele espera (pino ou quadro SPI), período e prazo depois da energização.
+- **Energização:** o que os pinos de bico, bobina e relé fazem enquanto a alimentação sobe.
+- **Comunicação:** em que pinos estão a CAN (o código supõe `CNTXA`/`CNRXA`, PCR 83 e 84) e a serial (supõe PCR 89 e 90); resistores de `RSTOUT`, `RSTCFG` e `PLLCFG` (errata, seção 1).
+- **Came:** forma do sinal no ciclo de 720°. O decodificador exige **exatamente uma borda ativa por ciclo**; nível do sinal na falha do CKP nas duas voltas.
+- **Matriz de continuidade** (plano, 1.4), sem energia: CKP até `eTPUA[0]` (obrigatório), came, bicos, bobinas, KNOCK em `eTPUA[26..31]`, sensores até os canais AN, eMIOS 15 livre, chips de SPI.
+
+Passa se todo item acima tiver valor anotado. Se o CKP não chegar a `eTPUA[0]`, **parar**: não há modo de ângulo em hardware.
+
+## 2. Censura e backup
+
+Plano, 1.1. Testar primeiro se o depurador lê a Flash. Ler a Flash inteira **e** o *shadow block* **duas vezes** e comparar.
+
+Passa se as duas leituras forem idênticas. **Sem backup, parar aqui.**
+
+## 3. Imagem mínima
+
+Depende da imagem de bancada e do serviço do SBC. Ler antes a seção 1 das [erratas](errata_mpc5565.md).
+
+- `SIU_MIDR`: `PARTNUM` 0x5565, `MASKNUM` 0x10 (errata e622). Outro valor: refazer o cruzamento de erratas.
+- PLL travado com o cristal medido (`-DE83_XTAL_HZ`).
+- SBC atendido.
+
+Passa se não houver reset cíclico, conferido no osciloscópio pelo tempo que for **a definir** pelo prazo do SBC. Falha: ler a causa do reset (`mpc5565/sysinfo.h`).
+
+## 4. Serial e CAN
+
+| Portão | Ligar depois de | Passa se | Fonte |
+|---|---|---|---|
+| `E83_UART_PADS_VERIFIED` | confirmar TXDA/RXDA nos pinos | laço de ida e volta a 115200 sem perda | `mpc5565/uart.h` |
+| `E83_CAN_PADS_VERIFIED` | confirmar o transceptor em `CNTXA`/`CNRXA` | quadros a 500 kbps recebidos por **outro nó** (sem ele não há ACK) | `openems_port/can_e83.h` |
+
+## 5. NVM (L4/L5)
+
+Fonte: `mpc5565/flash_nvm.h`. Nesta ordem:
+
+1. Ler `0x0002_0000` e exigir `0xFF`. Se houver dados da GM ali, um `PEG = 0` no passo seguinte não distingue bloco travado de doubleword não apagado.
+2. **Um programa** de um doubleword e a leitura de volta. Se vier `PEG = 0` com o endereço apagado, o bloco continua travado: rever a ordem dos bits de LLOCK/LSEL. Sem dano.
+3. Doubleword rasgado (abortar um programa antes de `DONE`) e leitura: `ecc_faults` sobe e a placa **não** reinicia.
+4. Só então `E83_NVM_ERASE_VERIFIED=1`. Apagar um bloco, ler `0xFF` sem erro de ECC e medir o tempo do laço durante o apagamento (até 5 s).
+
+Se 1 não der `0xFF` (L4/L5 com dados da GM), o primeiro apagamento vem do procedimento de gravação, já com o backup da etapa 2.
+
+**Muda junto:** o `link_openems.sh` falha de propósito com o apagamento ligado (conferência de `e83_nvm_port_erase_start`); ajustar a conferência no mesmo commit.
+
+## 6. Sensores analógicos
+
+Portão `E83_ADC_PINS_VERIFIED` (`openems_port/adc_e83.h`). Antes de ligar:
+
+- mapa AN real no lugar dos números provisórios (`E83_AN_*`);
+- referência VRH, divisores e escala de cada entrada: o OpenEMS converte MAP e bateria supondo 0 a 3,3 V na placa dele;
+- AN12 a AN15 não são aceitos (errata e1773).
+
+Passa se cada sensor lido bater com a tensão medida no pino (tolerância **a definir**) e um sensor desligado aparecer como falha.
+
+## 7. Roda simulada: CRANK, came e fase
+
+Depende do código de pads de CRANK e CAM. Plano, Fase 6, item 2 (600 a 8000 rpm).
+
+- O ângulo avança exatamente uma volta de contagens por volta (errata e644).
+- Partida com dentes ruins e sinal fraco: janelas de dente ajustadas só em modelo (A5 na [comparação](comparacao_openems_ms42.md)).
+- Fase certa e, com o came invertido de propósito, corte e DTC (A4).
+- Reset com a roda girando: sem partida nem prime (A3).
+- Com o came medido, decidir `kPrimeCamLevel` (`openems_port/etpu_port.cpp`); até lá fica `kUnknown` e o prime vai nos quatro.
+
+## 8. Saídas, com carga simulada (nunca bicos ou bobinas)
+
+- **Polaridade:** `etpu/e83/etpu_init.c` supõe FUEL e SPARK **ativos em nível alto**. Confirmar o que cada driver faz antes de ligar qualquer pad. Polaridade trocada na ignição deixa a bobina carregando fora de hora.
+- **`E83_INJ_PADS_VERIFIED=1` não liga só o prime:** entrega os quatro pads de bico ao eTPU, e a injeção passa a acionar em sincronismo completo. Conferir antes os pads em `kInjPad` (`openems_port/etpu_port.cpp`), o valor de SRC/ODE e o eMIOS 15.
+- Largura e ângulo de injeção no osciloscópio contra o pedido; fim do pulso de prime pelo eMIOS e pela retaguarda.
+- Ignição (depende do código de pads de SPARK): ângulo e tempo de carga, inclusive com bateria baixa (A1) e com o multispark.
+- Borboleta, bomba e relés: dependem dos drivers que faltam.
+
+## 9. Motor: o que ainda falta
+
+Não é uma etapa pronta. Plano, Fase 6, itens 3 e 4, mais:
+
+- pontos a começar no carro, vindos de modelo ou de decisão sem medição: entrada e saída do corte de desaceleração +200 rpm (`sim_corte`, ver [planejamento](planejamento.md)); multispark só até perto de 600 rpm no começo (M12);
+- desligados até calibrar: M1, M2, M3 e o patch `0010` (este também tem um defeito conhecido com oscilação da transmissão);
+- limiar de falha de ignição provisório; detonação sem entrada, ou seja, **sem proteção**: não aplicar pressão de turbo.

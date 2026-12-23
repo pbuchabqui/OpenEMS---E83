@@ -77,6 +77,7 @@ Números de função conforme `firmware/etpu1/etpu_set.h`:
 |-----------|----------|
 | [docs/planejamento.md](docs/planejamento.md) | Link para o plano completo + estado e pendências |
 | [docs/STRUCTURE.md](docs/STRUCTURE.md) | Layout alvo e estado da reorganização |
+| [docs/bancada.md](docs/bancada.md) | Roteiro de bancada: ordem, portões e o que falta no código |
 | [docs/comparacao_openems_ms42.md](docs/comparacao_openems_ms42.md) | OpenEMS × MS42 (Funktionsrahmen): lacunas priorizadas para a E83 |
 | Plano completo (~60 KB) | `public/assets/aistudio/planejamento_baremetal_mpc5565_e83_v2_*.md` |
 
