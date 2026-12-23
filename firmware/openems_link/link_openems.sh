@@ -248,6 +248,8 @@ done
 # MAP e TPS so sao publicados pelo sensors_on_tooth: tem de haver quem o chame (ja faltou, e tudo passava).
 "$OBJDUMP" -d "$OUT/e83_openems.elf" | grep -qE '[[:space:]](b|bl)[[:space:]]+[0-9a-f]+ <_ZN3ems3drv16sensors_on_tooth[^+]*>$' \
     || bad "sensors_on_tooth sem chamador no ELF: MAP e TPS nao seriam atualizados"
+"$OBJDUMP" -d "$OUT/e83_openems.elf" | grep -qE '[[:space:]](b|bl)[[:space:]]+[0-9a-f]+ <_ZN3ems3drv16misfire_on_tooth[^+]*>$' \
+    || bad "misfire_on_tooth sem chamador no ELF: falha de ignicao sem entrada"
 for f in e83_sensor_teeth_tick e83_sensor_teeth_enable; do
     "$OBJDUMP" -d "$OUT/e83_openems.elf" | grep -qE "[[:space:]](b|bl)[[:space:]]+[0-9a-f]+ <$f>\$" \
         || bad "$f sem chamador no ELF (main_e83.cpp)"

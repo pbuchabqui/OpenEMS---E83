@@ -20,5 +20,8 @@ suíte de host do próprio OpenEMS. O repositório original do OpenEMS não é a
   25 °C. Sempre ativo.
 - `0008-pedal-no-fundo-bloqueia-prime.patch`: com o pedal no limiar de desafogar, o prime é descartado mesmo antes de haver rpm
   (M16). O corte da injeção normal continua só na partida. Sempre ativo.
+- `0009-falha-de-ignicao-por-janelas.patch`: o detector de falha de ignição passa a comparar janelas de 60° que terminam no
+  PMS (perda de velocidade no curso de cada cilindro contra a do curso 360° antes, nos mesmos dentes). O critério antigo,
+  contra o período previsto, nunca disparava. Sempre ativo; limiar provisório, sem dados de motor.
 
 Formato: `diff -u` com caminhos `a/` e `b/` (`patch -p1 -F0`).

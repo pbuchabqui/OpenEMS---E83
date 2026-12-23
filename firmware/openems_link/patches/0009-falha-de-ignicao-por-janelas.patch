@@ -1,0 +1,541 @@
+--- a/src/engine/misfire_detect.cpp
++++ b/src/engine/misfire_detect.cpp
+@@ -28,10 +28,15 @@
+ // o ISR do CKP — BSS é zero, e 0 é um índice de cilindro válido.
+ static int8_t g_tooth_to_cyl[2][ems::engine::kRealTeeth60_2];
+ 
+-// Acumuladores por cilindro (escritos apenas no ISR do CKP → volatile).
+-static volatile uint32_t g_power_sum_ns[ems::engine::cfg::kCylinderCount];
+-static volatile uint32_t g_pred_sum_ns[ems::engine::cfg::kCylinderCount];
+-static volatile uint8_t  g_power_teeth[ems::engine::cfg::kCylinderCount];
++// Janela em curso (10 dentes ate o PMS) e as ultimas janelas completas, na ordem de ignicao.
++// Escritos apenas no ISR do CKP e, sob seccao critica, nos resets.
++constexpr uint8_t kSeq = 8u;               // W(k-4) .. W(k+3); avalia o cilindro k = posicao 4
++static uint32_t g_win_sum_ns = 0u;
++static uint8_t  g_win_teeth  = 0u;
++static uint8_t  g_win_cyl    = 0u;
++static uint32_t g_seq_ns[kSeq];
++static uint8_t  g_seq_cyl[kSeq];
++static uint8_t  g_seq_len = 0u;
+ static volatile uint8_t  g_debounce[ems::engine::cfg::kCylinderCount];
+ 
+ // Contadores de eventos lidos pelo main loop (uint8_t = atômico em ARM Cortex-M).
+@@ -47,12 +52,7 @@
+ 
+ constexpr uint8_t kN = ems::engine::cfg::kCylinderCount;
+ 
+-static void evaluate_window(uint8_t cyl) noexcept {
+-    // threshold = predicted_sum × kMisfireThresholdQ8 / 256
+-    const uint64_t thresh = (static_cast<uint64_t>(g_pred_sum_ns[cyl]) *
+-                             ems::engine::kMisfireThresholdQ8) >> 8u;
+-    const bool candidate = (g_power_sum_ns[cyl] > thresh);
+-
++static void evaluate_window(uint8_t cyl, bool candidate) noexcept {
+     if (g_bucket[cyl] > 0u) { g_bucket[cyl] = static_cast<uint8_t>(g_bucket[cyl] - 1u); }
+     if (candidate) {
+         if (g_debounce[cyl] < ems::engine::kMisfireDebounceCycles) {
+@@ -69,6 +69,49 @@
+     }
+ }
+ 
++static void sequence_reset() noexcept {
++    g_win_sum_ns = 0u;
++    g_win_teeth = 0u;
++    g_seq_len = 0u;
++}
++
++static uint8_t firing_pos(uint8_t cyl) noexcept {
++    return static_cast<uint8_t>(ems::engine::cfg::cyl_tdc_deg(cyl) / (720u / kN));
++}
++
++// Janela completa. A combustao do cilindro k fica inteira entre a janela dele e a seguinte: D(k) = W(k+1) - W(k)
++// e quanto o motor perdeu de velocidade no curso dele. R(k) = D(k) - D(k-2) compara com o curso de 360 graus antes,
++// medido NOS MESMOS DENTES: cancela o erro da roda, o vao da falha e a aceleracao constante. Depois de uma falha a
++// rotacao se recupera e gera um R menor em outro cilindro: so e candidato o R que e o MAIOR entre os dois vizinhos
++// de cada lado. Limites: dois cilindros falhando juntos (so o maior, ou nenhum, se opostos) e os quatro; sao
++// precisas 8 janelas seguidas (2 ciclos) depois de cada interrupcao.
++static int64_t roughness(uint8_t j) noexcept {
++    return (static_cast<int64_t>(g_seq_ns[j + 1u]) - g_seq_ns[j]) -
++           (static_cast<int64_t>(g_seq_ns[j - 1u]) - g_seq_ns[j - 2u]);
++}
++
++static void push_window(uint8_t cyl, uint32_t sum_ns) noexcept {
++    if (g_seq_len != 0u &&
++        firing_pos(cyl) != static_cast<uint8_t>((firing_pos(g_seq_cyl[g_seq_len - 1u]) + 1u) % kN)) {
++        g_seq_len = 0u;   // janela perdida
++    }
++    if (g_seq_len == kSeq) {
++        for (uint8_t i = 1u; i < kSeq; ++i) {
++            g_seq_ns[i - 1u] = g_seq_ns[i];
++            g_seq_cyl[i - 1u] = g_seq_cyl[i];
++        }
++        --g_seq_len;
++    }
++    g_seq_ns[g_seq_len] = sum_ns;
++    g_seq_cyl[g_seq_len] = cyl;
++    ++g_seq_len;
++    if (g_seq_len < kSeq) { return; }
++    const int64_t r = roughness(4u);
++    const bool candidate = r * 1000 > static_cast<int64_t>(g_seq_ns[4]) * ems::engine::kMisfireDropPermille &&
++                           r > roughness(2u) && r > roughness(3u) && r > roughness(5u) && r > roughness(6u);
++    evaluate_window(g_seq_cyl[4], candidate);
++}
++
+ }  // namespace
+ 
+ namespace ems::engine {
+@@ -81,6 +124,7 @@
+     // i=2 → 0 B, i=3 → 30 B (como antes).
+     const uint16_t trig = ems::engine::cfg::g_eng_cfg.trigger_tooth0_engine_deg % 720u;
+     ems::hal::CriticalSectionGuard guard;   // o ISR do CKP lê g_tooth_to_cyl
++    sequence_reset();
+     for (uint8_t cyl = 0u; cyl < kN; ++cyl) {
+         const uint16_t tdc = ems::engine::cfg::cyl_tdc_deg(cyl);
+         const uint16_t rel = static_cast<uint16_t>((tdc + 720u - trig) % 720u);
+@@ -94,17 +138,13 @@
+     for (uint8_t c = 0u; c < kN; ++c) {
+         const uint8_t phase = g_cyl_tdc[c].phase_A ? 0u : 1u;
+         for (uint8_t t = 0u; t < ems::engine::kMisfireWindowTeeth; ++t) {
+-            // SPK-1: a janela de potência (10 dentes = 60°) pode cruzar o gap 60-2.
+-            // Antes, dentes ≥58 eram descartados → TDC no dente ≥49 deixava a janela
+-            // incompleta (g_power_teeth nunca atingia 10) e a deteção desse cilindro
+-            // ficava silenciosamente desativada, com g_power_sum a acumular para sempre.
+-            // Agora faz wrap: após o dente 57 vem o dente 0 da revolução seguinte (fase
+-            // oposta). O CKP publica o período do gap normalizado, pelo que a razão
+-            // power/pred se mantém válida através do gap.
+-            uint16_t abs = static_cast<uint16_t>(g_cyl_tdc[c].tdc_tooth) + t;
++            // A janela TERMINA no dente do PMS e anda para tras em dentes reais: a combustao do cilindro fica
++            // inteira entre a janela dele e a seguinte. SPK-1: pode cruzar a falha 60-2 (volta ao dente 57 da
++            // revolucao anterior, fase oposta); o CKP publica o periodo da falha normalizado.
++            int abs = static_cast<int>(g_cyl_tdc[c].tdc_tooth) - t;
+             uint8_t ph = phase;
+-            if (abs >= ems::engine::kRealTeeth60_2) {
+-                abs = static_cast<uint16_t>(abs - ems::engine::kRealTeeth60_2);
++            if (abs < 0) {
++                abs += ems::engine::kRealTeeth60_2;
+                 ph ^= 1u;
+             }
+             g_tooth_to_cyl[ph][abs] = static_cast<int8_t>(c);
+@@ -121,10 +161,8 @@
+     // P3: sob secção crítica — os acumuladores pertencem ao ISR (misfire_on_tooth);
+     // reset com o motor a rodar sem proteção dava somas tornadas.
+     ems::hal::CriticalSectionGuard guard;
++    sequence_reset();
+     for (uint8_t c = 0u; c < kN; ++c) {
+-        g_power_sum_ns[c] = 0u;
+-        g_pred_sum_ns[c]  = 0u;
+-        g_power_teeth[c]  = 0u;
+         g_debounce[c]     = 0u;
+         g_event_count[c]  = 0u;
+         g_bucket[c]       = 0u;
+@@ -154,10 +192,12 @@
+ namespace ems::drv {
+ 
+ void misfire_on_tooth(const CkpSwSnapshot& snap) noexcept {
+-    if (snap.state != SyncState::FULL_SYNC) { return; }
+-    if (snap.tooth_period_ns == 0u || snap.predicted_tooth_period_ns == 0u) { return; }
+-    // Cortes intencionais de combustão: não acumular → evitar DTCs falsos
+-    if (g_all_inhibit) { return; }
++    // Sem FULL_SYNC, sem periodo ou em corte intencional: a sequencia recomeca (janelas de antes e de depois
++    // nao se comparam).
++    if (snap.state != SyncState::FULL_SYNC || snap.tooth_period_ns == 0u || g_all_inhibit) {
++        sequence_reset();
++        return;
++    }
+ 
+     const uint8_t ti    = static_cast<uint8_t>(snap.tooth_index & 0x3Fu);
+     const uint8_t phase = snap.phase_A ? 0u : 1u;
+@@ -166,36 +206,24 @@
+     if (cyl_idx < 0) { return; }
+     const uint8_t c = static_cast<uint8_t>(cyl_idx);
+ 
+-    // Lê máscara de ignição: cilindros com DWELL inibido não têm combustão real
+-    const uint8_t ign_mask = static_cast<uint8_t>(::ecu_sched_get_ign_inhibit_mask());
+-    // SPK-2: cortes fuel-only (rev limiter hard, boost, lambda, duty) mantêm a faísca
+-    // mas não há combustão → desaceleração forte → falso misfire em todos os cilindros.
+-    // Inibir também pela máscara de injeção (reset da janela parcial, como na ignição).
+-    const uint8_t inj_mask = static_cast<uint8_t>(::ecu_sched_get_inj_inhibit_mask());
+-
+-    // Cilindro com faísca ou combustível inibido: reseta apenas a janela parcial.
+-    // FIX C6: g_event_count NÃO deve ser zerado aqui. Esse contador acumula
+-    // eventos de janelas COMPLETAS anteriores ao corte; apagá-lo destrói
+-    // histórico real de misfires (ex: vela ruim antes de atingir o limitador).
+-    // Falsos positivos do corte estão em g_power_sum_ns (janela parcial) —
+-    // zerando esta janela é suficiente para evitá-los.
+-    if ((((ign_mask >> c) & 1u) != 0u) || (((inj_mask >> c) & 1u) != 0u)) {
+-        g_power_sum_ns[c] = 0u;
+-        g_pred_sum_ns[c]  = 0u;
+-        g_power_teeth[c]  = 0u;
+-        g_debounce[c]     = 0u;
++    // Ignicao (dwell) ou injecao (rev limiter, boost, lambda, duty: SPK-2) inibida no cilindro: sem combustao de
++    // proposito. Os eventos ja confirmados (g_event_count) ficam (FIX C6).
++    const uint8_t cut = static_cast<uint8_t>(::ecu_sched_get_ign_inhibit_mask() |
++                                             ::ecu_sched_get_inj_inhibit_mask());
++    if (((cut >> c) & 1u) != 0u) {
++        sequence_reset();
++        g_debounce[c] = 0u;
+         return;
+     }
+ 
+-    g_power_sum_ns[c] += snap.tooth_period_ns;
+-    g_pred_sum_ns[c]  += snap.predicted_tooth_period_ns;
+-    ++g_power_teeth[c];
+-
+-    if (g_power_teeth[c] >= ems::engine::kMisfireWindowTeeth) {
+-        evaluate_window(c);
+-        g_power_sum_ns[c] = 0u;
+-        g_pred_sum_ns[c]  = 0u;
+-        g_power_teeth[c]  = 0u;
++    if (g_win_teeth != 0u && g_win_cyl != c) { sequence_reset(); }   // janela anterior incompleta
++    g_win_cyl = c;
++    g_win_sum_ns += snap.tooth_period_ns;
++    if (++g_win_teeth >= ems::engine::kMisfireWindowTeeth) {
++        const uint32_t sum = g_win_sum_ns;
++        g_win_sum_ns = 0u;
++        g_win_teeth = 0u;
++        push_window(c, sum);
+     }
+ }
+ 
+--- a/src/engine/misfire_detect.h
++++ b/src/engine/misfire_detect.h
+@@ -6,7 +6,7 @@
+ namespace ems::engine {
+ 
+ constexpr uint8_t  kMisfireWindowTeeth    = 10u;   // dentes da janela de potência (~60°)
+-constexpr uint32_t kMisfireThresholdQ8    = 287u;  // 1.12 em Q8 (256 × 1.12)
++constexpr int64_t  kMisfireDropPermille   = 20;    // perda a mais na janela seguinte; PROVISORIO, sem dados de motor
+ constexpr uint8_t  kMisfireDebounceCycles = 3u;    // ciclos consecutivos para confirmar
+ constexpr uint8_t  kMisfireFaultThreshold = 5u;    // eventos acumulados (contador de diagnostico; o DTC usa o balde)
+ // Balde com vazamento por cilindro: +Inc por evento confirmado, -1 por janela de potencia.
+--- a/test/test_engine_misc.cpp
++++ b/test/test_engine_misc.cpp
+@@ -1,3 +1,4 @@
++#include "misfire_wheel.h"
+ #include "test/harness.h"
+ #include "test/fixtures.h"
+ #include "test/ui_helpers.h"
+@@ -451,56 +452,55 @@
+     section("misfire: init / reset / get_event_count / clear_events");
+     misfire_init();
+     misfire_reset();
++    ecu_sched_test_reset();
+     for (uint8_t c = 0u; c < 4u; ++c) {
+         CHECK_EQ(misfire_get_event_count(c), 0u, "event_count=0 after reset");
+     }
+ 
+-    section("misfire: misfire_clear_events");
+-    // Manually call on_tooth with exaggerated slow period (3× expected → misfire)
+-    // Simulate 10 teeth of a window for cyl 0 with slow period
+-    ckp_reach_full_sync();
+-    const uint32_t normal_ns = kNormalPeriod * 16u;  // ticks×16 ns/tick = normal_ns
+-    ems::drv::CkpSwSnapshot snap_mf{};
+-    snap_mf.state = ems::drv::SyncState::FULL_SYNC;
+-    snap_mf.tooth_index = 0u;
+-    snap_mf.phase_A = true;
+-    snap_mf.tooth_period_ns = normal_ns * 3u;            // 3× slow = misfire
+-    snap_mf.predicted_tooth_period_ns = normal_ns;      // expected period
+-    // Feed kMisfireWindowTeeth teeth × kMisfireDebounceCycles to trigger event
+-    for (uint32_t w = 0u; w < (uint32_t)kMisfireDebounceCycles; ++w) {
+-        for (uint32_t t = 0u; t < (uint32_t)kMisfireWindowTeeth; ++t) {
+-            ems::drv::misfire_on_tooth(snap_mf);
++    section("misfire: cada cilindro e acusado, e so ele");
++    for (uint8_t bad = 0u; bad < 4u; ++bad) {
++        misfire_reset();
++        MisfireWheel w;
++        w.bad = bad;
++        w.feed(20u);
++        for (uint8_t c = 0u; c < 4u; ++c) {
++            CHECK_EQ(misfire_get_event_count(c) >= 1u, c == bad, "evento so no cilindro sem combustao");
+         }
+     }
+-    // After debounce cycles, event_count[0] should be ≥1
+-    CHECK_TRUE(misfire_get_event_count(0u) >= 1u, "misfire event after slow period");
+ 
+-    // clear_events
+-    misfire_clear_events(0u);
+-    CHECK_EQ(misfire_get_event_count(0u), 0u, "event_count=0 after clear");
++    // Recuperacao rapida: o fim dela gera um segundo pico, noutro cilindro, que tambem passa do limiar.
++    for (uint8_t bad = 0u; bad < 4u; ++bad) {
++        misfire_reset();
++        MisfireWheel w;
++        w.bad = bad;
++        w.shape[2] = 400u;
++        w.shape[3] = 100u;
++        w.feed(20u);
++        for (uint8_t c = 0u; c < 4u; ++c) {
++            CHECK_EQ(misfire_get_event_count(c) >= 1u, c == bad, "segundo pico nao acusa outro cilindro");
++        }
++    }
++
++    section("misfire: misfire_clear_events");
++    misfire_clear_events(3u);
++    CHECK_EQ(misfire_get_event_count(3u), 0u, "event_count=0 after clear");
+ 
+     section("misfire: balde com vazamento (DTC por taxa em combustoes)");
+     {
+-        auto feed_windows = [&](uint32_t windows, bool slow) {
+-            ems::drv::CkpSwSnapshot sn = snap_mf;
+-            sn.tooth_period_ns = slow ? normal_ns * 3u : normal_ns;
+-            for (uint32_t w = 0u; w < windows; ++w) {
+-                for (uint32_t t = 0u; t < (uint32_t)kMisfireWindowTeeth; ++t) {
+-                    ems::drv::misfire_on_tooth(sn);
+-                }
+-            }
+-        };
++        MisfireWheel bad;
++        bad.bad = 0;
++        MisfireWheel good;
+         misfire_reset();
+-        feed_windows(60u, true);
++        bad.feed(60u);
+         CHECK_TRUE(misfire_fault_active(0u), "falha persistente: DTC ativo");
+ 
+         misfire_reset();
+-        feed_windows((uint32_t)kMisfireDebounceCycles, true);   // 1 evento isolado
++        bad.feed(6u);   // 1 evento isolado
+         CHECK_TRUE(misfire_get_event_count(0u) >= 1u, "evento isolado contado");
+         CHECK_TRUE(!misfire_fault_active(0u), "evento isolado: sem DTC");
+         for (uint32_t i = 0u; i < 20u; ++i) {                    // esporadico por muito tempo
+-            feed_windows((uint32_t)kMisfireDebounceCycles, true);
+-            feed_windows(40u, false);
++            bad.feed(6u);
++            good.feed(40u);
+             CHECK_TRUE(!misfire_fault_active(0u), "esporadico nao acumula DTC");
+         }
+         misfire_reset();
+@@ -510,11 +510,9 @@
+     section("misfire: inhibit suppresses detection");
+     misfire_reset();
+     misfire_set_all_inhibit(true);
+-    for (uint32_t w = 0u; w < (uint32_t)kMisfireDebounceCycles; ++w) {
+-        for (uint32_t t = 0u; t < (uint32_t)kMisfireWindowTeeth; ++t) {
+-            ems::drv::misfire_on_tooth(snap_mf);
+-        }
+-    }
++    MisfireWheel inhibited;
++    inhibited.bad = 0;
++    inhibited.feed(20u);
+     CHECK_EQ(misfire_get_event_count(0u), 0u, "inhibited: no event despite slow period");
+     misfire_set_all_inhibit(false);  // restore
+ }
+--- a/test/test_math.cpp
++++ b/test/test_math.cpp
+@@ -1,3 +1,4 @@
++#include "misfire_wheel.h"
+ #include "test/harness.h"
+ #include "test/fixtures.h"
+ #include "test/ui_helpers.h"
+@@ -426,67 +427,38 @@
+ 
+ void test_math_misfire_threshold(void) {
+     using namespace ems::engine;
+-    section("MATH: misfire threshold kMisfireThresholdQ8=287 (=1.12×256)");
+-    // Threshold de detecção: power_sum > (predicted_sum × 287) >> 8
+-    // = predicted_sum × 1.12109...
+-    //
+-    // Com kMisfireWindowTeeth=10, kNormalPeriod=10000 ticks, 16ns/tick:
+-    //   normal_ns      = 160000
+-    //   predicted_sum  = 10 × 160000 = 1600000
+-    //   threshold      = (1600000 × 287) >> 8 = 1793750
+-    //
+-    //   1.2× slow: power_sum = 10×192000 = 1920000 > 1793750 → misfire
+-    //   1.1× slow: power_sum = 10×176000 = 1760000 < 1793750 → NO misfire
+-
++    section("MATH: misfire: limiar de 20 por mil e o que nao e falha");
++    // R(k) = 1,3 x amp no modelo da MisfireWheel: 14 -> 18 por mil (nao), 17 -> 22 (sim).
+     misfire_init();
+-    misfire_reset();
+-    // SPK-2: misfire_on_tooth agora também inibe pela máscara de injeção. Limpa o
+-    // estado do scheduler (máscaras de corte deixadas por testes anteriores) para
+-    // isolar o teste de threshold.
+     ecu_sched_test_reset();
+-
+-    const uint32_t normal_ns = kNormalPeriod * 16u;   // 160000 ns
+-    const uint32_t slow_1_2  = static_cast<uint32_t>(normal_ns * 12u / 10u);  // 192000 ns
+-    const uint32_t slow_1_1  = static_cast<uint32_t>(normal_ns * 11u / 10u);  // 176000 ns
+-
+-    // Snap para cyl0: phase_A=true, tooth_index 0..9
+-    // g_tooth_to_cyl[0][0..kMisfireWindowTeeth-1] = cyl0 (mapa preenchido por misfire_init)
+-    auto feed_window = [&](uint32_t period_ns, uint32_t pred_ns) {
+-        ems::drv::CkpSwSnapshot sn{};
+-        sn.state                    = ems::drv::SyncState::FULL_SYNC;
+-        sn.phase_A                  = true;
+-        sn.tooth_period_ns          = period_ns;
+-        sn.predicted_tooth_period_ns = pred_ns;
+-        for (uint8_t t = 0u; t < kMisfireWindowTeeth; ++t) {
+-            sn.tooth_index = t;
+-            ems::drv::misfire_on_tooth(sn);
+-        }
+-    };
+-
+-    // Alimentar 3 janelas lentas (1.2×) → kMisfireDebounceCycles=3 → evento confirmado
+-    for (uint8_t w = 0u; w < kMisfireDebounceCycles; ++w) {
+-        feed_window(slow_1_2, normal_ns);
+-    }
+-    CHECK_TRUE(misfire_get_event_count(0u) >= 1u,
+-               "misfire detectado: 1.2× (power=1920000 > threshold=1793750)");
+-
++    MisfireWheel w;
++    w.bad = 0;
++    w.amp = 14u;
++    w.feed(20u);
++    CHECK_EQ(misfire_get_event_count(0u), 0u, "abaixo do limiar");
+     misfire_reset();
+-    // 1.1× slow: power_sum=1760000 < threshold=1793750 → NÃO deve detectar
+-    for (uint8_t w = 0u; w < kMisfireDebounceCycles; ++w) {
+-        feed_window(slow_1_1, normal_ns);
++    w.amp = 17u;
++    w.feed(20u);
++    CHECK_TRUE(misfire_get_event_count(0u) >= 1u, "acima do limiar");
++
++    // Aceleracao, desaceleracao e erro de roda, sem falha.
++    for (const int32_t accel : {-400, 0, 400}) {
++        misfire_reset();
++        MisfireWheel good;
++        good.accel_ns = accel;
++        good.tooth_error_ns = 30000u;
++        good.feed(20u);
++        for (uint8_t c = 0u; c < 4u; ++c) { CHECK_EQ(misfire_get_event_count(c), 0u, "sem falha: sem evento"); }
+     }
+-    CHECK_EQ(misfire_get_event_count(0u), 0u,
+-             "sem misfire: 1.1× (power=1760000 < threshold=1793750)");
+-
+-    section("MATH: misfire threshold sensitivity — proporcionalidade");
+-    // Verificar que o threshold é exactamente (predicted × 287) >> 8
+-    // ao calcular a janela mínima de detecção manualmente:
+-    //   threshold = (1600000 × 287) >> 8 = 459200000 >> 8 = 1793750
+-    //   min_power_per_tooth = 1793750/10 = 179375 ns (per tooth)
+-    //   min_period_factor = 179375 / 160000 = 1.1210... (= 287/256)
+-    const uint32_t threshold_check = (static_cast<uint64_t>(kMisfireWindowTeeth) *
+-                                       normal_ns * kMisfireThresholdQ8) >> 8u;
+-    CHECK_EQ(threshold_check, 1793750u, "threshold = predicted_sum × 287/256 = 1793750");
++    // A falha continua detectada com aceleracao e erro de roda.
++    misfire_reset();
++    MisfireWheel both;
++    both.bad = 2;
++    both.accel_ns = -400;
++    both.tooth_error_ns = 30000u;
++    both.feed(20u);
++    CHECK_TRUE(misfire_get_event_count(2u) >= 1u, "falha com aceleracao e erro de roda");
++    misfire_reset();
+ }
+ 
+ void test_math_misfire_fuel_cut_inhibit(void) {
+@@ -495,59 +467,34 @@
+     misfire_init();
+     misfire_reset();
+     ecu_sched_test_reset();
+-    const uint32_t normal_ns = kNormalPeriod * 16u;
+-    const uint32_t slow_1_2  = static_cast<uint32_t>(normal_ns * 12u / 10u);
+-    auto feed = [&](uint32_t period_ns, uint32_t pred_ns) {
+-        ems::drv::CkpSwSnapshot sn{};
+-        sn.state = ems::drv::SyncState::FULL_SYNC;
+-        sn.phase_A = true;
+-        sn.tooth_period_ns = period_ns;
+-        sn.predicted_tooth_period_ns = pred_ns;
+-        for (uint8_t t = 0u; t < kMisfireWindowTeeth; ++t) {
+-            sn.tooth_index = t;
+-            ems::drv::misfire_on_tooth(sn);
+-        }
+-    };
+-    // Sem corte: deteta misfire.
+-    for (uint8_t w = 0u; w < kMisfireDebounceCycles; ++w) { feed(slow_1_2, normal_ns); }
++    MisfireWheel w;
++    w.bad = 0;
++    w.feed(20u);
+     CHECK_TRUE(misfire_get_event_count(0u) >= 1u, "sem corte: misfire deteta");
+-    // Com corte de combustível (rev-limit fuel-only, inj mask bit0): não acumula.
+     misfire_reset();
+     ecu_sched_set_inj_inhibit_mask(0x01u);
+-    for (uint8_t w = 0u; w < kMisfireDebounceCycles; ++w) { feed(slow_1_2, normal_ns); }
++    w.feed(20u);
+     CHECK_EQ(misfire_get_event_count(0u), 0u, "SPK-2: corte fuel-only não gera falso misfire");
+     ecu_sched_set_inj_inhibit_mask(0u);
+     ecu_sched_test_reset();
++    misfire_reset();
+ }
+ 
+ void test_math_misfire_window_wrap(void) {
+     using namespace ems::engine;
+-    section("MATH (SPK-1): janela de potência faz wrap no gap 60-2 (TDC no dente 50)");
++    section("MATH (SPK-1): janela faz wrap no gap 60-2");
+     const uint16_t saved_trig = cfg::g_eng_cfg.trigger_tooth0_engine_deg;
+-    // Trigger 420° → TDC cyl0 em rel=300° → dente 50, fase A. Janela 50..57 (A) + 0..1 (B).
+-    cfg::g_eng_cfg.trigger_tooth0_engine_deg = 420u;
++    // TDC cyl0 no dente 3: a janela e 52..57 (volta anterior) + 0..3.
++    cfg::g_eng_cfg.trigger_tooth0_engine_deg = 702u;
+     misfire_rebuild_map();
+     misfire_reset();
+     ecu_sched_test_reset();
+-    const uint32_t normal_ns = kNormalPeriod * 16u;
+-    const uint32_t slow_1_2  = static_cast<uint32_t>(normal_ns * 12u / 10u);
+-    auto feed_wrap = [&](uint32_t period_ns, uint32_t pred_ns) {
+-        ems::drv::CkpSwSnapshot sn{};
+-        sn.state = ems::drv::SyncState::FULL_SYNC;
+-        sn.tooth_period_ns = period_ns;
+-        sn.predicted_tooth_period_ns = pred_ns;
+-        for (uint8_t t = 50u; t < 58u; ++t) {
+-            sn.phase_A = true; sn.tooth_index = t;
+-            ems::drv::misfire_on_tooth(sn);
+-        }
+-        for (uint8_t t = 0u; t < 2u; ++t) {   // wrap: dente 0/1 da revolução seguinte
+-            sn.phase_A = false; sn.tooth_index = t;
+-            ems::drv::misfire_on_tooth(sn);
+-        }
+-    };
+-    for (uint8_t w = 0u; w < kMisfireDebounceCycles; ++w) { feed_wrap(slow_1_2, normal_ns); }
+-    CHECK_TRUE(misfire_get_event_count(0u) >= 1u,
+-               "SPK-1: janela com wrap no gap deteta misfire (antes: silenciosamente desativada)");
++    MisfireWheel w;
++    w.bad = 0;
++    w.trig = 702u;
++    w.feed(20u);
++    CHECK_TRUE(misfire_get_event_count(0u) >= 1u, "SPK-1: janela com wrap no gap deteta misfire");
++    for (uint8_t c = 1u; c < 4u; ++c) { CHECK_EQ(misfire_get_event_count(c), 0u, "so o cilindro 0"); }
+     cfg::g_eng_cfg.trigger_tooth0_engine_deg = saved_trig;
+     misfire_rebuild_map();
+     misfire_reset();
+--- /dev/null
++++ b/test/misfire_wheel.h
+@@ -0,0 +1,40 @@
++#pragma once
++// Roda 60-2 completa (720 graus) para o misfire_detect: o trecho depois do PMS do cilindro sem combustao fica
++// mais lento e recupera aos poucos (+amp, +0,6 amp, +0,3 amp nos tres cursos seguintes; amp em milesimos).
++#include "drv/ckp.h"
++#include "engine/engine_config.h"
++#include "engine/misfire_detect.h"
++#include <cstdint>
++#include <initializer_list>
++
++struct MisfireWheel {
++    int bad = -1;                 // cilindro sem combustao (-1 = nenhum)
++    uint32_t amp = 100u;
++    uint16_t trig = 0u;           // trigger_tooth0_engine_deg (multiplo de 6)
++    int32_t accel_ns = 0;         // variacao do periodo por dente (aceleracao constante)
++    uint32_t tooth_error_ns = 0u; // erro fixo da roda, diferente por dente
++    int32_t period_ns = 1600000;
++    uint32_t shape[4] = {0u, 1000u, 600u, 300u};   // perda por curso a partir do cilindro sem combustao
++
++    void feed(uint32_t cycles) noexcept {
++        for (uint32_t c = 0u; c < cycles; ++c) {
++            for (uint32_t p = 0u; p < 120u; ++p) {
++                period_ns += accel_ns;
++                if (p % 60u >= 58u) { continue; }
++                uint32_t m = 1000000u;
++                if (bad >= 0) {
++                    const uint32_t seg = ((trig + 6u * p + 179u) / 180u) % 4u;
++                    const uint32_t f = ems::engine::cfg::cyl_tdc_deg(static_cast<uint8_t>(bad)) / 180u;
++                    m += amp * shape[(seg + 4u - f) % 4u];
++                }
++                ems::drv::CkpSwSnapshot sn{};
++                sn.state = ems::drv::SyncState::FULL_SYNC;
++                sn.phase_A = p < 60u;
++                sn.tooth_index = static_cast<uint16_t>(p % 60u);
++                sn.tooth_period_ns = static_cast<uint32_t>(static_cast<uint64_t>(period_ns) * m / 1000000u) +
++                                     ((p % 60u) % 7u) * tooth_error_ns;
++                ems::drv::misfire_on_tooth(sn);
++            }
++        }
++    }
++};

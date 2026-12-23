@@ -56,6 +56,7 @@ std::vector<Ev> ev;
 int prime_calls = 0;
 ems::drv::CkpSnapshot prime_snap{};
 int sensor_calls = 0;
+std::vector<ems::drv::CkpSwSnapshot> mf;   // chamadas de misfire_on_tooth
 ems::drv::CkpSnapshot sensor_snap{};
 bool started = false;
 int fuel_cfg_calls[4], fuel_upd_calls[4], spark_calls[4];
@@ -76,11 +77,12 @@ int sum(const int* a) { return a[0] + a[1] + a[2] + a[3]; }
 
 static struct eTPU_struct g_etpu_regs;
 static uint32_t g_dummy_cpba[64];
+static uint32_t g_period_log[120];   // tooth_period_log do CRANK
 
 extern "C" {
 struct eTPU_struct* eTPU = &g_etpu_regs;
 struct crank_instance_t crank_instance = {ETPU_CH_CRANK, 0, FS_ETPU_CRANK_FM0_USE_TRANS_FALLING, 58, 2, 120, 100,
-                                          0, 0, 0, 0, 0, 0, 0, g_dummy_cpba, nullptr};
+                                          0, 0, 0, 0, 0, 0, 0, g_dummy_cpba, g_period_log};
 struct cam_instance_t cam_instance = {ETPU_CH_CAM, 0, CAM_LOG_SIZE, g_dummy_cpba, fake::cam_log};
 struct fuel_instance_t fuel_1_instance = {ETPU_CH_FUEL_1, 0, FS_ETPU_FUEL_FM0_ACTIVE_HIGH, 0, g_dummy_cpba};
 struct fuel_instance_t fuel_2_instance = {ETPU_CH_FUEL_2, 0, FS_ETPU_FUEL_FM0_ACTIVE_HIGH, 0, g_dummy_cpba};
@@ -163,6 +165,7 @@ void prime_on_tooth(const CkpSnapshot& snap) noexcept {
     ++fake::prime_calls;
     fake::prime_snap = snap;
 }
+void misfire_on_tooth(const CkpSwSnapshot& snap) noexcept { fake::mf.push_back(snap); }
 #ifndef E83_SENSOR_INTEGRA
 void sensors_on_tooth(const CkpSnapshot& snap) noexcept {
     ++fake::sensor_calls;
@@ -814,6 +817,65 @@ int main() {
         fake::crank = {};
         for (int i = 0; i < 20; ++i) { e83_sensor_teeth_tick(); }
         EXPECT_EQ(fake::sensor_calls <= 1, true);
+    }
+
+    // Periodos para o misfire_on_tooth, do registro por dente do CRANK, com os dois ajustes de fase do set_sync.
+    for (const uint8_t ref : {0u, 1u}) {
+        fake::crank = {};
+        e83_sensor_teeth_tick();
+        ems::drv::ckp_set_cmp_ref_half(ref);
+        ems::hal::tim5_ic_set_capture_polarity(true, false);
+        fake::crank.eng_pos = FS_ETPU_ENG_POS_PRE_FULL_SYNC;
+        fake::cam_log[0] = port::kCamLogRising | 1000u;
+        fake::cam = {1u, 0u, 0u};
+        fake::isr();
+        for (uint32_t i = 0u; i < 120u; ++i) { g_period_log[i] = 0xAB000000u | (40000u + i * 40u); }
+        const bool pos0_a = ref == 1u;    // ref 1: a posicao 0 e o dente 0 da PHASE_A (decode_cam_log)
+        fake::cam = {0u, 0u, 0u};
+        auto at = [](uint8_t counter) {
+            fake::crank = {7u, FS_ETPU_ENG_POS_FULL_SYNC, static_cast<uint8_t>((counter - 1u) % 60u + 1u),
+                           counter, 0u, 40000u, 40000u};
+            fake::mf.clear();
+            e83_sensor_teeth_tick();
+        };
+        auto full = [](const ems::drv::CkpSwSnapshot& x) { return x.state == SyncState::FULL_SYNC; };
+        // Posicoes [from, to) entregues em ordem, sem as da falha.
+        auto expect_range = [&](uint32_t from, uint32_t to) {
+            size_t k = 0u;
+            for (uint32_t pos = from; pos != to; pos = (pos + 1u) % 120u) {
+                if (pos % 60u >= 58u) { continue; }
+                if (k >= fake::mf.size()) { break; }
+                EXPECT_EQ(full(fake::mf[k]), true);
+                EXPECT_EQ(fake::mf[k].tooth_index, pos % 60u);
+                EXPECT_EQ(fake::mf[k].phase_A, (pos < 60u) == pos0_a);
+                EXPECT_EQ(fake::mf[k].tooth_period_ns, (40000u + pos * 40u) * 25u);
+                ++k;
+            }
+            uint32_t n = 0u;
+            for (uint32_t pos = from; pos != to; pos = (pos + 1u) % 120u) { n += pos % 60u < 58u ? 1u : 0u; }
+            EXPECT_EQ(fake::mf.size(), n);
+        };
+        at(10u);                                   // entrada: so o aviso de reinicio, nada do que ja estava gravado
+        EXPECT_EQ(fake::mf.size(), 1u);
+        EXPECT_EQ(full(fake::mf[0]), false);
+        at(10u);
+        EXPECT_EQ(fake::mf.size(), 0u);
+        at(13u); expect_range(9u, 12u);            // ate a anterior a atual
+        at(121u);                                  // instante da volta do ciclo: espera
+        EXPECT_EQ(fake::mf.size(), 0u);
+        at(57u); expect_range(12u, 56u);
+        at(65u); expect_range(56u, 64u);           // falha e troca de fase
+        at(119u); expect_range(64u, 118u);
+        at(3u); expect_range(118u, 2u);            // volta 120 -> 1
+        at(80u);                                   // atraso de mais de meio ciclo: recomeca
+        EXPECT_EQ(fake::mf.size(), 1u);
+        EXPECT_EQ(full(fake::mf[0]), false);
+        fake::crank = {};
+        fake::mf.clear();
+        e83_sensor_teeth_tick();
+        e83_sensor_teeth_tick();
+        EXPECT_EQ(fake::mf.size(), 1u);            // perda de sincronismo: um aviso, uma vez
+        EXPECT_EQ(full(fake::mf[0]), false);
     }
 #endif
 

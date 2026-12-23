@@ -43,6 +43,7 @@
 #include "engine/ecu_sched.h"
 #include "engine/ecu_sched_internal.h"
 #include "engine/engine_config.h"
+#include "engine/misfire_detect.h"
 #include "hal/timer.h"
 
 #include "etpu_port.h"
@@ -202,6 +203,10 @@ uint8_t s_sensor_prev_gap = 0u;
 uint8_t s_sensor_state = 0u;
 uint8_t s_sensor_counter = 0u;
 uint32_t s_sensor_period = 0u;
+// Periodos para o misfire_on_tooth, lidos do registro por dente do CRANK (posicao = tooth_counter_cycle - 1).
+bool s_mf_run = false;
+uint8_t s_mf_next = 0u;             // proxima posicao a consumir (0..119)
+bool s_mf_pos0_phase_a = true;      // fase da posicao 0 (60..119 sao a outra), fixada no set_sync
 port::PrimeCamLevel s_prime_cam_level = kPrimeCamLevel;
 bool s_cam_high_at_gap = false;         // IPS do CAM no ultimo IRQ de falha (FIRST_HALF_SYNC / PRE_FULL_SYNC)
 
@@ -400,6 +405,9 @@ void crank_isr() {
             s_locked_ref_half = s_cmp_ref_half;
             s_locked_falling = s_cmp_falling;
             fs_etpu_crank_set_sync(&crank_instance, static_cast<uint24_t>(r.tcr2_adjustment));
+            // O tooth_counter_cycle nao muda no set_sync: a posicao 0 do registro e o dente em TCR2 = ajuste.
+            s_mf_pos0_phase_a = port::phase_a_from_tcr2(r.tcr2_adjustment, port::x10_to_tcr2(t0x10));
+            s_mf_run = false;
         } else if (r.kind == port::CamDecode::kNoise) {
             ++s_cmp_glitch_count;
         }
@@ -609,6 +617,42 @@ volatile uint8_t g_presync_inj_mode;
 volatile uint8_t g_knock_sequential;
 }  // namespace ems::engine::sched_internal
 
+// ===================================================================== periodos por dente (falha de ignicao)
+namespace {
+constexpr uint32_t kLogTeeth = TEETH_PER_CYCLE;          // 120 posicoes, falhas incluidas
+constexpr uint32_t kLogMaxBacklog = kLogTeeth / 2u;      // mais que isso entre dois ticks: recomeca
+
+// Entrega ao misfire_on_tooth os dentes gravados desde o ultimo tick, cada um com indice, fase e periodo. So ate a
+// posicao anterior a atual: o eTPU incrementa o contador antes de gravar. Quem chama esta com MSR[EE] = 0.
+void feed_misfire() noexcept {
+    ems::drv::CkpSwSnapshot sn{};                        // fora de FULL_SYNC: o detector zera a sequencia
+    if (g_crank.eng_pos_state != kEngPosFull || s_phase_fault) {
+        if (s_mf_run) { ems::drv::misfire_on_tooth(sn); }
+        s_mf_run = false;
+        return;
+    }
+    const uint32_t counter = g_crank.tooth_counter_cycle;
+    if (counter == 0u || counter > kLogTeeth) { return; }  // na volta do ciclo pode passar de 120 por um instante
+    const uint32_t now = counter - 1u;
+    if (!s_mf_run || (now + kLogTeeth - s_mf_next) % kLogTeeth > kLogMaxBacklog) {
+        ems::drv::misfire_on_tooth(sn);
+        s_mf_next = static_cast<uint8_t>(now);           // o que ja estava gravado nao e consumido
+        s_mf_run = true;
+        return;
+    }
+    static_cast<ems::drv::CkpSnapshot&>(sn) = make_snapshot();
+    for (uint32_t pos = s_mf_next; pos != now; pos = (pos + 1u) % kLogTeeth) {
+        const uint32_t in_rev = pos % (kLogTeeth / 2u);
+        if (in_rev >= TEETH_TILL_GAP) { continue; }      // dentes da falha
+        sn.tooth_index = static_cast<uint16_t>(in_rev);
+        sn.phase_A = (pos < kLogTeeth / 2u) == s_mf_pos0_phase_a;
+        sn.tooth_period_ns = port::tcr1_to_ns(crank_instance.cpba_tooth_period_log[pos] & 0xFFFFFFu);
+        ems::drv::misfire_on_tooth(sn);
+    }
+    s_mf_next = static_cast<uint8_t>(now);
+}
+}  // namespace
+
 // ===================================================================== sensores por dente
 // O CRANK do eTPU1 so interrompe em mudanca de estado e uma vez por ciclo: os dentes que o sensors_on_tooth do
 // OpenEMS espera (MAP e TPS sao publicados por ele) sao contados aqui, no tick de 1 ms, pelo tooth_counter_gap.
@@ -645,6 +689,7 @@ extern "C" void e83_sensor_teeth_tick(void) {
         const ems::drv::CkpSnapshot snap = make_snapshot();
         for (uint32_t i = 0u; i < teeth; ++i) { ems::drv::sensors_on_tooth(snap); }
     }
+    feed_misfire();
     e83_irq_restore(msr);
 }
 
