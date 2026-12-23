@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <cstring>
 
+#include "etpu_port.h"
 #include "app/can_rx_map.h"
 #include "app/can_stack.h"
 #include "app/nvm_boot.h"
@@ -213,7 +214,11 @@ extern "C" void nvm_burn_service_hook() noexcept {
 
 // E83: tick de 1 ms do DEC (timebase.c, dentro da interrupcao, MSR[EE] = 0). Mesmo papel do
 // ecu_sched_systick_hook do STM32: retaguarda independente do laco.
-extern "C" void e83_tick_hook(void) { ::ecu_sched_watchdog_poll(); }
+// E83: tambem entrega aos sensores os dentes do ultimo 1 ms (etpu_port.cpp).
+extern "C" void e83_tick_hook(void) {
+    ::ecu_sched_watchdog_poll();
+    e83_sensor_teeth_tick();
+}
 
 // =============================================================================
 // Inicializacao: mesma sequencia do main_stm32.cpp
@@ -290,6 +295,7 @@ static void openems_init() noexcept {
 
     // 6) Drivers. E83: cs_prof_init (DWT do Cortex-M) saiu.
     ems::drv::sensors_init();
+    e83_sensor_teeth_enable();   // E83: a partir daqui o tick pode chamar o sensors_on_tooth
     iwdg_kick();
 
     // 6a) Sistemas "invisiveis" ao motorista.

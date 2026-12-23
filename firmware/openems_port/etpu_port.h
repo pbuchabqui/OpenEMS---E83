@@ -20,4 +20,9 @@ void e83_prime_diag(E83PrimeDiag* out);
 // 2 = alto e PHASE_B). Padrao kPrimeCamLevel do etpu_port.cpp; so mudar com o came medido (came de nivel).
 void e83_prime_set_cam_level(uint8_t level);
 
+// Dentes para o sensors_on_tooth do OpenEMS: enable uma vez, depois do sensors_init; tick a cada 1 ms
+// (e83_tick_hook).
+void e83_sensor_teeth_enable(void);
+void e83_sensor_teeth_tick(void);
+
 }  // extern "C"

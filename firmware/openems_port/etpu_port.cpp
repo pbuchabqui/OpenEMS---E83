@@ -36,6 +36,7 @@
  */
 #include <cstdint>
 
+#include "drv/sensors.h"
 #include "drv/ckp.h"
 #include "engine/calibration.h"
 #include "engine/constants.h"
@@ -195,6 +196,12 @@ uint32_t s_prime_fired = 0u;
 uint32_t s_prime_refused = 0u;
 uint32_t s_prime_backstop = 0u;
 uint8_t s_prime_prev_gap = 0u;          // tooth_counter_gap da ultima mudanca (0 = SEEK)
+// Dentes para os sensores (e83_sensor_teeth_tick): contagem propria, separada da do prime.
+bool s_sensor_on = false;               // so depois do sensors_init (e83_sensor_teeth_enable)
+uint8_t s_sensor_prev_gap = 0u;
+uint8_t s_sensor_state = 0u;
+uint8_t s_sensor_counter = 0u;
+uint32_t s_sensor_period = 0u;
 port::PrimeCamLevel s_prime_cam_level = kPrimeCamLevel;
 bool s_cam_high_at_gap = false;         // IPS do CAM no ultimo IRQ de falha (FIRST_HALF_SYNC / PRE_FULL_SYNC)
 
@@ -601,6 +608,45 @@ volatile uint32_t g_eoi_lead_deg = ems::engine::cfg::kDefaultEoiLeadDeg;
 volatile uint8_t g_presync_inj_mode;
 volatile uint8_t g_knock_sequential;
 }  // namespace ems::engine::sched_internal
+
+// ===================================================================== sensores por dente
+// O CRANK do eTPU1 so interrompe em mudanca de estado e uma vez por ciclo: os dentes que o sensors_on_tooth do
+// OpenEMS espera (MAP e TPS sao publicados por ele) sao contados aqui, no tick de 1 ms, pelo tooth_counter_gap.
+// Uma chamada por dente novo mantem a cadencia da funcao. Acima de ~1000 rpm saem varias no mesmo tick, todas com
+// o snapshot atual: a janela angular do MAP (map_window) nao e atendida por este caminho.
+extern "C" void e83_sensor_teeth_enable(void) {
+    const uint32_t msr = e83_irq_save();
+    refresh();
+    s_sensor_state = g_crank.state;
+    s_sensor_period = g_crank.last_tooth_period;
+    s_sensor_counter = g_crank.tooth_counter_cycle;
+    s_sensor_prev_gap = g_crank.eng_pos_state != kEngPosSeek ? g_crank.tooth_counter_gap : 0u;
+    s_sensor_on = true;
+    e83_irq_restore(msr);
+}
+
+extern "C" void e83_sensor_teeth_tick(void) {
+    if (!s_sensor_on || !s_etpu_ready) { return; }
+    const uint32_t msr = e83_irq_save();
+    refresh();
+    const uint8_t gap = g_crank.eng_pos_state != kEngPosSeek ? g_crank.tooth_counter_gap : 0u;
+    uint32_t teeth = 0u;
+    if (gap != 0u && s_sensor_prev_gap != 0u) {
+        teeth = (static_cast<uint32_t>(gap) + TEETH_TILL_GAP - s_sensor_prev_gap) % TEETH_TILL_GAP;
+    } else if (g_crank.state != s_sensor_state || g_crank.last_tooth_period != s_sensor_period ||
+               g_crank.tooth_counter_cycle != s_sensor_counter || gap != s_sensor_prev_gap) {
+        teeth = 1u;   // sem contagem (SEEK, ou a saida dele): uma chamada por mudanca vista
+    }
+    s_sensor_state = g_crank.state;
+    s_sensor_period = g_crank.last_tooth_period;
+    s_sensor_counter = g_crank.tooth_counter_cycle;
+    s_sensor_prev_gap = gap;
+    if (teeth != 0u) {
+        const ems::drv::CkpSnapshot snap = make_snapshot();
+        for (uint32_t i = 0u; i < teeth; ++i) { ems::drv::sensors_on_tooth(snap); }
+    }
+    e83_irq_restore(msr);
+}
 
 // ===================================================================== engine/ecu_sched.h
 extern "C" {

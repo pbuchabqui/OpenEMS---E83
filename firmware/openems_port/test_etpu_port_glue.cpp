@@ -7,6 +7,8 @@
 #include <cstring>
 #include <vector>
 
+#include "drv/sensors.h"
+#include "hal/adc.h"
 #include "drv/ckp.h"
 #include "engine/calibration.h"
 #include "engine/ecu_sched.h"
@@ -53,6 +55,8 @@ struct Ev {
 std::vector<Ev> ev;
 int prime_calls = 0;
 ems::drv::CkpSnapshot prime_snap{};
+int sensor_calls = 0;
+ems::drv::CkpSnapshot sensor_snap{};
 bool started = false;
 int fuel_cfg_calls[4], fuel_upd_calls[4], spark_calls[4];
 struct fuel_config_t fuel_last[4];
@@ -159,6 +163,12 @@ void prime_on_tooth(const CkpSnapshot& snap) noexcept {
     ++fake::prime_calls;
     fake::prime_snap = snap;
 }
+#ifndef E83_SENSOR_INTEGRA
+void sensors_on_tooth(const CkpSnapshot& snap) noexcept {
+    ++fake::sensor_calls;
+    fake::sensor_snap = snap;
+}
+#endif
 }  // namespace ems::drv
 
 // Definidos no OpenEMS (engine_config.cpp, calibration.cpp), que este teste nao linka.
@@ -722,6 +732,90 @@ int main() {
         EXPECT_EQ(full(cycle({kBad})), false);
         fake::cycle_start = 0u;
     }
+
+#ifdef E83_SENSOR_INTEGRA
+    // Ponta a ponta com o sensors.cpp do OpenEMS e o ADC falso dele: os dentes contados no tick publicam MAP e TPS.
+    {
+        using ems::hal::AdcPrimaryChannel;
+        ems::drv::sensors_init();
+        fake::crank = {};
+        e83_sensor_teeth_enable();
+        uint32_t n = 0u;
+        auto run_teeth = [&n](uint32_t count) {
+            for (uint32_t i = 0u; i < count; ++i, ++n) {
+                fake::crank = {7u, FS_ETPU_ENG_POS_FIRST_HALF_SYNC, static_cast<uint8_t>(n % 58u + 1u),
+                               static_cast<uint8_t>(n % 116u + 1u), 0u, 40000u, 40000u};
+                e83_sensor_teeth_tick();
+            }
+        };
+        ems::hal::adc_test_set_raw_primary(AdcPrimaryChannel::MAP, 1000u);
+        ems::hal::adc_test_set_raw_primary(AdcPrimaryChannel::TPS, 1000u);
+        run_teeth(58u * 4u);
+        const ems::drv::SensorData a = ems::drv::sensors_get();
+        ems::hal::adc_test_set_raw_primary(AdcPrimaryChannel::MAP, 3000u);
+        ems::hal::adc_test_set_raw_primary(AdcPrimaryChannel::TPS, 3000u);
+        run_teeth(58u * 4u);
+        const ems::drv::SensorData b = ems::drv::sensors_get();
+        EXPECT_EQ(a.map_bar_x1000 > 0u && b.map_bar_x1000 > a.map_bar_x1000 + 500u, true);
+        EXPECT_EQ(b.tps_pct_x10 > a.tps_pct_x10 + 200u, true);
+    }
+#else
+    // Dentes para os sensores (e83_sensor_teeth_tick): uma chamada de sensors_on_tooth por dente, sem depender de
+    // quem mais le o CRANK.
+    {
+        auto crank_at = [](uint8_t pos, uint32_t n, uint32_t period) {
+            fake::crank = {7u, pos, static_cast<uint8_t>(n % 58u + 1u),
+                           static_cast<uint8_t>(n % 116u + 1u), 0u, period, period};
+        };
+        fake::crank = {};
+        (void)ems::drv::ckp_snapshot();
+        // Antes do enable (boot): nenhum dente chega aos sensores.
+        crank_at(FS_ETPU_ENG_POS_FULL_SYNC, 3u, 40000u);
+        fake::sensor_calls = 0;
+        e83_sensor_teeth_tick();
+        EXPECT_EQ(fake::sensor_calls, 0);
+        fake::crank = {};
+        e83_sensor_teeth_enable();
+        for (int i = 0; i < 5; ++i) { e83_sensor_teeth_tick(); }
+        EXPECT_EQ(fake::sensor_calls, 0);                       // parado
+
+        // SEEK: uma chamada por mudanca vista, com periodo 0.
+        crank_at(FS_ETPU_ENG_POS_SEEK, 0u, 40000u);
+        e83_sensor_teeth_tick();
+        e83_sensor_teeth_tick();
+        EXPECT_EQ(fake::sensor_calls, 1);
+        EXPECT_EQ(fake::sensor_snap.tooth_period_ns, 0u);
+
+        // Roda girando: posicao real = volta * 60 + dente (0..57), com jitter no tick e outro leitor no meio.
+        for (const uint32_t rpm : {200u, 1000u, 3000u, 7000u}) {
+            const uint32_t tooth_us = 1000000u / rpm;
+            const uint32_t teeth = 58u * 40u;
+            auto at_us = [tooth_us](uint32_t n) { return (n / 58u * 60u + n % 58u) * tooth_us; };
+            fake::crank = {};
+            e83_sensor_teeth_tick();
+            fake::sensor_calls = 0;
+            uint32_t n = 0u, now = 0u, step = 0u;
+            crank_at(FS_ETPU_ENG_POS_FIRST_HALF_SYNC, 0u, 40000u);
+            e83_sensor_teeth_tick();                            // primeiro dente visto
+            while (n + 1u < teeth) {
+                now += 700u + (step++ % 7u) * 100u;             // 0,7 a 1,3 ms
+                while (n + 1u < teeth && at_us(n + 1u) <= now) { ++n; }
+                crank_at(FS_ETPU_ENG_POS_FIRST_HALF_SYNC, n, 40000u);
+                if (step % 3u == 0u) { (void)ems::drv::ckp_snapshot(); }
+                e83_sensor_teeth_tick();
+                if (fake::sensor_calls != static_cast<int>(n + 1u)) { break; }
+                EXPECT_EQ(fake::sensor_snap.tooth_index, n % 58u);
+            }
+            EXPECT_EQ(fake::sensor_calls, static_cast<int>(teeth));
+        }
+
+        // Stall: no maximo a chamada da mudanca, e depois nada.
+        fake::sensor_calls = 0;
+        fake::crank = {};
+        for (int i = 0; i < 20; ++i) { e83_sensor_teeth_tick(); }
+        EXPECT_EQ(fake::sensor_calls <= 1, true);
+    }
+#endif
 
     std::printf("test_etpu_port_glue: %d PASS, %d FAIL\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

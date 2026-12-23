@@ -99,6 +99,11 @@ if command -v "$HOSTCXX" > /dev/null; then
     "$HOSTCXX" -std=c++17 -Wall -Wextra -Werror -DE83_HOST_TEST -DE83_INJ_PADS_VERIFIED=1 -I$PORT/hostfake $PINC \
         -I$OE/src "$PORT/test_etpu_port_glue.cpp" \
         "$PORT/etpu_port.cpp" -o "$OUT/t_glue_host" && "$OUT/t_glue_host" || bad "teste de host da cola do adaptador"
+    # O mesmo, ponta a ponta com o sensors.cpp do OpenEMS: os dentes do tick tem de publicar MAP e TPS.
+    "$HOSTCXX" -std=c++17 -Wall -Wextra -Werror -DE83_HOST_TEST -DEMS_HOST_TEST -DE83_SENSOR_INTEGRA \
+        -DE83_INJ_PADS_VERIFIED=1 -I$PORT/hostfake $PINC -I$OE/src "$PORT/test_etpu_port_glue.cpp" "$PORT/etpu_port.cpp" \
+        "$OE/src/drv/sensors.cpp" "$OE/src/hal/adc.cpp" -o "$OUT/t_glue_sensors" && "$OUT/t_glue_sensors" \
+        || bad "teste de ponta a ponta dos sensores por dente"
 else
     bad "$HOSTCXX ausente: camada pura do adaptador sem teste"
 fi
@@ -240,6 +245,13 @@ for s in $("$OBJDUMP" -d -M raw --no-show-raw-insn "$OUT/e83_openems.elf" \
     case " $ok_spr " in *" $s "*) ;; *) bad "SPR $s nao esta na lista conferida do e200z6" ;; esac
 done
 
+# MAP e TPS so sao publicados pelo sensors_on_tooth: tem de haver quem o chame (ja faltou, e tudo passava).
+"$OBJDUMP" -d "$OUT/e83_openems.elf" | grep -qE '[[:space:]](b|bl)[[:space:]]+[0-9a-f]+ <_ZN3ems3drv16sensors_on_tooth[^+]*>$' \
+    || bad "sensors_on_tooth sem chamador no ELF: MAP e TPS nao seriam atualizados"
+for f in e83_sensor_teeth_tick e83_sensor_teeth_enable; do
+    "$OBJDUMP" -d "$OUT/e83_openems.elf" | grep -qE "[[:space:]](b|bl)[[:space:]]+[0-9a-f]+ <$f>\$" \
+        || bad "$f sem chamador no ELF (main_e83.cpp)"
+done
 # Watchdog: o tick (e83_tick_isr/e83_tick_hook) roda com o laco travado; se ele alcancar o kick, o watchdog nao
 # pega o travamento (mpc5565/watchdog.h). Confere as chamadas diretas dos dois e do ecu_sched_watchdog_poll.
 for f in e83_tick_isr e83_tick_hook ecu_sched_watchdog_poll; do

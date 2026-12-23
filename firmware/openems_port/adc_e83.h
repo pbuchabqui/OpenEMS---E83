@@ -3,9 +3,8 @@
  *
  * Sem eDMA e sem interrupcao: quatro pares CFIFO/RFIFO (1 a 4) de ate 4 comandos cada, um ADC por par. Cada dente
  * colhe a varredura anterior e dispara a proxima. O CFIFO0 fica livre para o knock.
- * HOJE so vale a varredura de 10 ms: o adaptador do eTPU ainda nao chama sensors_on_tooth, entao
- * adc_trigger_on_tooth nunca roda (e o OpenEMS nao atualiza MAP nem TPS). Quando rodar, a amostra sai logo depois
- * do dente; no STM32 sai no meio do periodo.
+ * Os dentes vem do tick de 1 ms (e83_sensor_teeth_tick, etpu_port.cpp): a amostra sai ate 1 ms depois do dente; no
+ * STM32 sai no meio do periodo do dente.
  *
  * [BANCADA] a matriz de pinos da E83 nao existe: os numeros AN abaixo sao PROVISORIOS. Com
  * E83_ADC_PINS_VERIFIED = 0 o driver nao toca no eQADC e informa falha de ADC ao OpenEMS.
