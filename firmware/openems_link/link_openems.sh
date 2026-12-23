@@ -245,6 +245,8 @@ for s in $("$OBJDUMP" -d -M raw --no-show-raw-insn "$OUT/e83_openems.elf" \
     case " $ok_spr " in *" $s "*) ;; *) bad "SPR $s nao esta na lista conferida do e200z6" ;; esac
 done
 
+# O simulador da falha de ignicao nao roda aqui (lento); so se confere que ainda compila.
+BUILD_DIR="$(dirname "$OUT")" bash "$HERE/sim_misfire/run.sh" --compila || bad "sim_misfire nao compila"
 # MAP e TPS so sao publicados pelo sensors_on_tooth: tem de haver quem o chame (ja faltou, e tudo passava).
 "$OBJDUMP" -d "$OUT/e83_openems.elf" | grep -qE '[[:space:]](b|bl)[[:space:]]+[0-9a-f]+ <_ZN3ems3drv16sensors_on_tooth[^+]*>$' \
     || bad "sensors_on_tooth sem chamador no ELF: MAP e TPS nao seriam atualizados"
