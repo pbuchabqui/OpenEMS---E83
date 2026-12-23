@@ -29,7 +29,8 @@ Este arquivo só aponta para ele e lista o estado. Não copie decisões para cá
 ## Próximo no firmware
 
 - UART (eSCI A) em `firmware/mpc5565/uart.{c,h}` e `firmware/openems_port/uart_e83.cpp`: por interrupção, sempre no link e inerte com `E83_UART_PADS_VERIFIED=0`; TXDA/RXDA em PCR89/90 é suposição a confirmar na bancada. Teste de host contra um modelo do eSCI; não rodou no chip, errata não conferida.
-- SIU, eQADC, PWM e ETB apos a matriz de pinos.
+- ADC (eQADC) em `firmware/openems_port/adc_e83.{cpp,h}`: sem eDMA, uma varredura por dente (ou a cada 10 ms), calibrado no boot; inerte com `E83_ADC_PINS_VERIFIED=0`. Na bancada: mapa AN dos sensores (os números atuais são provisórios), referência VRH e divisores (o OpenEMS converte MAP e VBATT supondo a placa dele, com 0 a 3,3 V), e conferir a amostra no dente (o STM32 amostra no meio do período).
+- SIU, PWM e ETB apos a matriz de pinos.
 
 ---
 

@@ -9,7 +9,7 @@
  * compilador confere cada assinatura.
  *
  * Grupos (ver o plano, Artefatos):
- *   1. HAL do chip (ADC, SD, PWM, GPIO auxiliar, ETB/EWG, flex fuel, A/C, sistema): drivers da E83 a
+ *   1. HAL do chip (SD, PWM, GPIO auxiliar, ETB/EWG, flex fuel, A/C, sistema): drivers da E83 a
  *      escrever. As funcoes que so o main chama (adc_idle_poll, init de flex/A/C,
  *      etb_driver_pins_safe_early) entraram com o porte do main.
  *   2. Agendador/CKP: nao e mais stub. O backend TIM5 do STM32 (ecu_sched.cpp e ckp.cpp) fica fora do link e o
@@ -22,7 +22,6 @@
 
 #include "engine/ecu_sched.h"
 #include "hal/ac_request.h"
-#include "hal/adc.h"
 #include "hal/aux_gpio.h"
 #include "hal/can.h"
 #include "hal/etb_driver.h"
@@ -56,17 +55,6 @@ namespace ems::hal {
 void ac_request_init() noexcept E83_STUB
 bool ac_request_poll(uint32_t) noexcept E83_STUB
 
-void adc_init() noexcept E83_STUB
-void adc_idle_poll(uint32_t, bool) noexcept E83_STUB
-void adc_trigger_on_tooth(uint32_t) noexcept E83_STUB
-AdcRegDiag adc_reg_diag() noexcept E83_STUB
-uint16_t adc_primary_read(AdcPrimaryChannel) noexcept E83_STUB
-uint16_t adc_secondary_read(AdcSecondaryChannel) noexcept E83_STUB
-bool adc_is_recovering() noexcept E83_STUB
-bool adc_recovery_failed() noexcept E83_STUB
-uint32_t adc_get_timeout_count() noexcept E83_STUB
-uint32_t adc_get_recovery_retries() noexcept E83_STUB
-uint32_t adc_get_dma_fault_count() noexcept E83_STUB
 
 void aux_gpio_pins_safe_early() noexcept E83_STUB
 void aux_gpio_init() noexcept E83_STUB

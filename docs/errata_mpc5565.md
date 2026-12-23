@@ -20,7 +20,7 @@ Valem antes ou no dia em que a placa chegar.
 | e488 | RSTCFG/PLLCFG | conferir os níveis desses pinos na partida |
 | e507 | ganho do oscilador | pode exigir resistor em série no cristal: hardware original da GM, só observar o cristal |
 
-## 2. Tratadas no código (7)
+## 2. Tratadas no código (9)
 
 | Errata | Assunto | Como |
 |---|---|---|
@@ -31,6 +31,8 @@ Valem antes ou no dia em que a placa chegar.
 | e1538 | SRAM de 80 KB | linker e ECC cobrem os 80 KB (`mpc5565/boot_defs.h`) |
 | e2424 | FlexCAN, troca de clock | `openems_port/can_e83.cpp` troca com o módulo parado |
 | e1964 | FlexCAN C | o driver só aceita A e B, em tempo de compilação |
+| e1741 | eQADC, canal de calibração de 25% | `openems_port/adc_e83.cpp` amostra com 64 ciclos |
+| e652 | eQADC, canal de 50% | o driver calibra só com 25% e 75% |
 
 ## 3. Periférico em uso, condição não ocorre (21)
 
@@ -58,15 +60,13 @@ Valem antes ou no dia em que a placa chegar.
 | e1834 | eMIOS, modo OPWMC | o único canal usado está em modo contador |
 | e1769 | eMIOS, escrita no registrador B | o código não escreve nesse registrador |
 
-## 4. Requisitos para o que ainda não existe (13)
+## 4. Requisitos para o que ainda não existe (11)
 
-A E83 ainda não tem driver de eQADC, DSPI nem eDMA, e a cache fica desligada.
+A E83 ainda não tem driver de DSPI nem eDMA, e a cache fica desligada.
 
 | Errata | Assunto | Requisito |
 |---|---|---|
-| e1741 | eQADC, canal de calibração de 25% | amostrar com 64 ciclos ou mais |
-| e652 | eQADC, canal de 50% | não calibrar por ele: calibrar com 25% e 75% |
-| e1773 | eQADC, AN12 a AN15 | fundo de escala depende de VDDEH9 igual a VDDA: conferir na placa |
+| e1773 | eQADC, AN12 a AN15 | fundo de escala depende de VDDEH9 igual a VDDA: conferir na placa. O `adc_e83.cpp` recusa esses canais em compilação |
 | e575 | DSPI, PCS contínuo | não mudar os atributos de transferência entre quadros, fora o que a errata permite |
 | e1103 | DSPI, PCS contínuo com SCK contínuo | escrever o último quadro antes de o anterior terminar |
 | e1147 | DSPI, modo DSI com MTO | evitar CPHA = 0 |

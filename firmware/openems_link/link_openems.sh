@@ -151,6 +151,24 @@ fora_can=$("$OBJDUMP" -d -M raw "$OUT/obj/can_e83_on.o" \
     | comm -23 - <(grep -v '^#' "$MPC/e200z6_mnemonics.txt" | sort -u) | tr '\n' ' ')
 [ -z "$fora_can" ] || bad "can_e83.cpp (pads ligados): mnemonicos fora do e200z6: $fora_can"
 
+# ADC (openems_port/adc_e83.cpp) contra um modelo do eQADC, com o portao dos pinos ligado e desligado.
+if command -v "$HOSTCXX" > /dev/null; then
+    for v in 1 0; do
+        "$HOSTCXX" -std=c++17 -Wall -Wextra -Werror -DE83_HOST_TEST -DEMS_HOST_TEST -DE83_ADC_PINS_VERIFIED=$v \
+            -DE83_XTAL_HZ=$XTAL -I$PORT -I$MPC -I$OE/src "$PORT/test_adc_e83.cpp" "$PORT/adc_e83.cpp" -o "$OUT/t_adc$v" \
+            && "$OUT/t_adc$v" | tail -1 && [ "${PIPESTATUS[0]}" = 0 ] || bad "teste de host do ADC (portao $v)"
+    done
+fi
+"$CXX" $CXXFL -Werror -I$PORT -I$MPC -DE83_XTAL_HZ=$XTAL -c "$PORT/adc_e83.cpp" -o "$OUT/obj/adc_e83.o" \
+    || bad "adc_e83.cpp nao compila para o alvo"
+# Com o portao desligado o compilador descarta o caminho do hardware: compila e audita tambem com ele ligado.
+"$CXX" $CXXFL -Werror -I$PORT -I$MPC -DE83_XTAL_HZ=$XTAL -DE83_ADC_PINS_VERIFIED=1 -c "$PORT/adc_e83.cpp" \
+    -o "$OUT/obj/adc_e83_on.o" || bad "adc_e83.cpp (pinos ligados) nao compila para o alvo"
+fora_adc=$("$OBJDUMP" -d -M raw "$OUT/obj/adc_e83_on.o" \
+    | awk -F'\t' 'NF >= 3 { split($3, a, " "); m = a[1]; if (m == "" || m == ".long") next; print m }' | sort -u \
+    | comm -23 - <(grep -v '^#' "$MPC/e200z6_mnemonics.txt" | sort -u) | tr '\n' ' ')
+[ -z "$fora_adc" ] || bad "adc_e83.cpp (pinos ligados): mnemonicos fora do e200z6: $fora_adc"
+
 # Janelas de dente do CRANK (razoes de etpu_e83_cfg.h) contra o modelo de partida.
 if command -v "$HOSTCXX" > /dev/null; then
     "$HOSTCXX" -std=c++17 -O3 -Wall -Wextra -Werror -DE83_XTAL_HZ=$XTAL -I$MPC -I$MPC/../etpu/e83 \
@@ -198,7 +216,7 @@ grep -qi 'stm32h562' "$MAIN" && bad "main_e83.cpp menciona stm32h562"
 "$CC" $ARCH -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none -Wl,--orphan-handling=error \
     -T "$MPC/mpc5565_e83.ld" -Wl,--no-undefined -Wl,-Map,"$OUT/e83_openems.map" \
     "$OUT/obj/crt0.o" "$OUT/obj/rt.o" "$OUT/obj/clock.o" "$OUT/obj/flash_biu.o" "$OUT/obj/intc.o" "$OUT/obj/timebase.o" \
-    "$OUT/obj/watchdog.o" "$OUT/obj/sysinfo.o" "$OUT/obj/flash_nvm.o" "$OUT/obj/nvm_log.o" "$OUT/obj/nvm_e83.o" "$OUT/obj/can_e83.o" "$OUT/obj/uart.o" "$OUT/obj/uart_e83.o" \
+    "$OUT/obj/watchdog.o" "$OUT/obj/sysinfo.o" "$OUT/obj/flash_nvm.o" "$OUT/obj/nvm_log.o" "$OUT/obj/nvm_e83.o" "$OUT/obj/can_e83.o" "$OUT/obj/uart.o" "$OUT/obj/uart_e83.o" "$OUT/obj/adc_e83.o" \
     "$E"/etpu_*.o "$OUT/obj/main.o" "$OUT/obj/etpu_port.o" "$OUT/obj/stubs.o" $objs -lgcc -o "$OUT/e83_openems.elf" 2> "$OUT/link.err" \
     || { bad "link: $(grep -m5 -E 'error|undefined|ASSERT|orphan|overflow' "$OUT/link.err" | tr '\n' ' ')"; exit 1; }
 
