@@ -17,7 +17,7 @@ Este repositório é público: o backup da GM, a senha, o VIN e dados de imobili
 ## Regras que valem o tempo todo
 
 - **Cargas desconectadas** até a etapa que as libera: borboleta, bomba de combustível, relés, **bicos e bobinas**. A HAL inerte não coloca pino nenhum em estado seguro, e pela errata e1528 saídas podem ir a nível alto enquanto a alimentação sobe.
-- **Nunca apagar antes de um programa dar certo** (etapa 5).
+- **Nenhum apagamento, por nenhuma ferramenta, antes do backup** (etapa 2).
 - **Nunca apagar o *shadow block*.** Se for inevitável, leia antes o plano, 1.1: apagado, o chip fica censurado.
 - Abaixo de 25 MHz não se grava nem apaga a Flash (errata e605): um carregador via BAM sobe o PLL antes.
 - Depurando por JTAG: monte com `-DE83_TRAP_HANG`. Parar no depurador não para o watchdog do núcleo, e a placa reinicia (`mpc5565/watchdog.h`).
@@ -34,20 +34,23 @@ Depois de apagar, essa referência some.
 - **SBC:** qual CI, que sinal ele espera (pino ou quadro SPI), período e prazo depois da energização.
 - **Energização:** o que os pinos de bico, bobina e relé fazem enquanto a alimentação sobe.
 - **Comunicação:** em que pinos estão a CAN (o código supõe `CNTXA`/`CNRXA`, PCR 83 e 84) e a serial (supõe PCR 89 e 90); resistores de `RSTOUT`, `RSTCFG` e `PLLCFG` (errata, seção 1).
-- **Came:** forma do sinal no ciclo de 720°. O decodificador exige **exatamente uma borda ativa por ciclo**; nível do sinal na falha do CKP nas duas voltas.
 - **Matriz de continuidade** (plano, 1.4), sem energia: CKP até `eTPUA[0]` (obrigatório), came, bicos, bobinas, KNOCK em `eTPUA[26..31]`, sensores até os canais AN, eMIOS 15 livre, chips de SPI.
 
 Passa se todo item acima tiver valor anotado. Se o CKP não chegar a `eTPUA[0]`, **parar**: não há modo de ângulo em hardware.
+
+**Medida no carro, exigida antes da etapa 7** (o gerador só reproduz o que se programar nele): os sinais reais de CKP (confirmar a 60-2) e de came no ciclo de 720°. O decodificador exige **exatamente uma borda ativa de came por ciclo**; anotar também o nível do came na falha do CKP nas duas voltas.
 
 ## 2. Censura e backup
 
 Plano, 1.1. Testar primeiro se o depurador lê a Flash. Ler a Flash inteira **e** o *shadow block* **duas vezes** e comparar.
 
-Passa se as duas leituras forem idênticas. **Sem backup, parar aqui.**
+Passa se as duas leituras forem idênticas. **Sem backup, parar aqui.** Isso prova a leitura, não que o backup restaura o módulo.
 
 ## 3. Imagem mínima
 
 Depende da imagem de bancada e do serviço do SBC. Ler antes a seção 1 das [erratas](errata_mpc5565.md).
+
+O caminho de carga fica **a definir** conforme a censura encontrada na etapa 2. Preferir a primeira carga na SRAM, sem apagar a Flash. Carga pelo BAM: ver e224 (VLE ou BookE), e1722 (fim da SRAM) e e2279 (RXD da eSCI A em nível alto).
 
 - `SIU_MIDR`: `PARTNUM` 0x5565, `MASKNUM` 0x10 (errata e622). Outro valor: refazer o cruzamento de erratas.
 - PLL travado com o cristal medido (`-DE83_XTAL_HZ`).
@@ -64,7 +67,7 @@ Passa se não houver reset cíclico, conferido no osciloscópio pelo tempo que f
 
 ## 5. NVM (L4/L5)
 
-Fonte: `mpc5565/flash_nvm.h`. Nesta ordem:
+Fonte: `mpc5565/flash_nvm.h`. Para o **nosso driver de NVM**, nunca um apagamento antes de um programa dar certo. Nesta ordem:
 
 1. Ler `0x0002_0000` e exigir `0xFF`. Se houver dados da GM ali, um `PEG = 0` no passo seguinte não distingue bloco travado de doubleword não apagado.
 2. **Um programa** de um doubleword e a leitura de volta. Se vier `PEG = 0` com o endereço apagado, o bloco continua travado: rever a ordem dos bits de LLOCK/LSEL. Sem dano.
@@ -89,6 +92,7 @@ Passa se cada sensor lido bater com a tensão medida no pino (tolerância **a de
 
 Depende do código de pads de CRANK e CAM. Plano, Fase 6, item 2 (600 a 8000 rpm).
 
+- Antes: ter a medida no carro dos sinais de CKP e came (etapa 1).
 - O ângulo avança exatamente uma volta de contagens por volta (errata e644).
 - Partida com dentes ruins e sinal fraco: janelas de dente ajustadas só em modelo (A5 na [comparação](comparacao_openems_ms42.md)).
 - Fase certa e, com o came invertido de propósito, corte e DTC (A4).
