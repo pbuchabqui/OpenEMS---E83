@@ -19,6 +19,7 @@ import serial
 BAUD = 115200
 PAGE = 32           # E83_NVM_PAGE (nvm_layout.h): maior pedaco que um programa aceita de uma vez
 TIMEOUT_S = 3.0      # por resposta; a imagem no chip tem seu proprio timeout de 2 s por byte recebido
+ERASE_TIMEOUT_S = 20.0   # o chip desiste em 12 s num bloco de 128 KB (ERASE_TIMEOUT_TB, bam_flasher.c)
 RETRIES = 3
 
 
@@ -27,13 +28,15 @@ def crc32(data: bytes) -> int:
 
 
 def ping(port: serial.Serial) -> bool:
+    port.reset_input_buffer()
     port.write(b"S")
     return port.read(1) == b"K"
 
 
 def program_chunk(port: serial.Serial, addr: int, chunk: bytes) -> bool:
-    frame = b"P" + struct.pack("<II", addr, len(chunk)) + chunk + struct.pack("<I", crc32(chunk))
-    port.write(frame)
+    body = struct.pack("<II", addr, len(chunk)) + chunk
+    port.reset_input_buffer()
+    port.write(b"P" + body + struct.pack("<I", crc32(body)))
     status = port.read(1)
     if status != b"K":
         return False
@@ -86,7 +89,9 @@ def cmd_erase(args: argparse.Namespace) -> int:
         if not ping(port):
             print("sem resposta da imagem (handshake 'S' -> 'K' falhou)", file=sys.stderr)
             return 1
-        port.write(b"E" + struct.pack("<I", args.index))
+        body = struct.pack("<I", args.index)
+        port.timeout = ERASE_TIMEOUT_S
+        port.write(b"E" + body + struct.pack("<I", crc32(body)))
         status = port.read(1)
         if status == b"K":
             print(f"bloco {args.index}: apagado")

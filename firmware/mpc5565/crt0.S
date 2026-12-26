@@ -48,12 +48,6 @@ e83_rchw:
     .globl  _start
     .type   _start, @function
 _start:
-    /* 0. Marca de entrada do bootloader de 2 estagios (boot_entry.h): guarda r3 ANTES de qualquer instrucao
-          mexer nele. So gravada na variavel de verdade depois do passo 7 (zero da .bss), senao o proprio zero
-          apagaria. Sem bootloader (boot direto por BAM/JTAG), r3 aqui e so o que sobrou no banco de
-          registradores - nao definido pelo RM, ver o risco residual documentado em boot_entry.h. */
-    mr      r14, r3
-
     /* 1. MSR = 0: EE, CE, ME, DE e SPE desligados. */
     li      r0, 0
     mtmsr   r0
@@ -130,10 +124,6 @@ _start:
     cmplw   r4, r5
     blt     5b
 6:
-    /* 7b. So agora grava a marca do passo 0 (boot_entry.h): antes, o zero da .bss acima teria apagado. */
-    lis     r4, e83_boot_entry_reason@ha
-    addi    r4, r4, e83_boot_entry_reason@l
-    stw     r14, 0(r4)
 
     /* 8. Vetores: IVPR[32-47] || IVORn[48-59] || 0000 (CORE 1.x/5.x). O linker garante que todos os vetores
           ficam nos mesmos 64 KB de e83_vectors. */

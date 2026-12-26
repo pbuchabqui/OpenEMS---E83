@@ -9,6 +9,8 @@
 #include "boot_can_stream.h"
 #include "boot_proto.h"
 #include "hal/can.h"
+#include "timebase.h"
+#include "watchdog.h"
 
 using ems::hal::CanFrame;
 
@@ -20,13 +22,17 @@ std::vector<CanFrame> g_rx_in;    /* quadros "do barramento", na ordem em que ch
 uint32_t g_rx_i;
 std::vector<CanFrame> g_tx_out;   /* quadros que o driver mandaria */
 bool g_tx_busy;                   /* modela 1 unico MB de TX: recusa enquanto ocupado (can_e83.cpp real) */
+bool g_bus_off;
+unsigned g_recovers, g_kicks;
+uint64_t g_now;
 
 void reset_model()
 {
     g_rx_in.clear();
     g_rx_i = 0u;
     g_tx_out.clear();
-    g_tx_busy = false;
+    g_tx_busy = g_bus_off = false;
+    g_recovers = g_kicks = 0u;
 }
 }  // namespace
 
@@ -44,7 +50,11 @@ bool can0_rx_pop(CanFrame &out) noexcept
     out = g_rx_in[g_rx_i++];
     return true;
 }
+bool can0_bus_off() noexcept { return g_bus_off; }
+bool can0_recover() noexcept { ++g_recovers; return true; }
 }  // namespace ems::hal
+extern "C" uint64_t e83_tb_read(void) { return g_now += 800u; }   /* 10 us por leitura */
+extern "C" void e83_wdt_kick(void) { ++g_kicks; }
 
 static CanFrame frame(uint32_t id, std::initializer_list<uint8_t> data, bool extended = false)
 {
@@ -125,14 +135,38 @@ static void test_tx_kick_manda_parcial(void)
     CHECK(g_tx_out.size() == 1u, "kick sem nada pendente nao manda quadro vazio");
 }
 
-static void test_tx_espera_mb_ocupado(void)
+static void test_tx_mb_ocupado_desiste(void)
 {
     reset_model();
     e83_bootcan_init();
     g_tx_busy = true;
+    const uint64_t t0 = g_now;
     for (uint8_t i = 0u; i < 8u; ++i) { e83_bootcan_tx_push(i); }
-    /* tx_flush fica preso em can0_tx ate sair do ocupado: simula isso liberando antes de checar, senao o teste
-       travaria de verdade (mesmo "while" que o codigo real usa, de proposito). */
+    CHECK(g_tx_out.empty() && g_kicks > 0u, "MB preso: desiste do quadro, com kick na espera");
+    CHECK(g_now - t0 < 150ull * E83_TB_PER_MS, "espera limitada");
+    g_tx_busy = false;
+    e83_bootcan_tx_push('K');
+    e83_bootcan_tx_kick();
+    CHECK(g_tx_out.size() == 1u && g_tx_out[0].dlc == 1u && g_tx_out[0].data[0] == 'K', "o proximo quadro sai limpo");
+}
+
+static void test_bus_off_recupera(void)
+{
+    reset_model();
+    e83_bootcan_init();
+    e83_bootcan_service();
+    CHECK(g_recovers == 0u, "barramento bom: nada a recuperar");
+    g_bus_off = true;
+    for (int i = 0; i < 10; ++i) { e83_bootcan_service(); }
+    CHECK(g_recovers == 1u, "um pedido por vez");
+    g_now += 100ull * E83_TB_PER_MS;
+    e83_bootcan_service();
+    CHECK(g_recovers == 2u, "tenta de novo depois de 100 ms");
+    g_bus_off = false;
+    e83_bootcan_service();
+    g_bus_off = true;
+    e83_bootcan_service();
+    CHECK(g_recovers == 3u, "novo bus-off recupera na hora");
 }
 
 int main(void)
@@ -143,7 +177,8 @@ int main(void)
     test_rx_ignora_extended();
     test_tx_junta_8_e_manda_sozinho();
     test_tx_kick_manda_parcial();
-    (void)&test_tx_espera_mb_ocupado;   /* nao chamada: travaria de proposito (ver comentario); mantida compilando */
+    test_tx_mb_ocupado_desiste();
+    test_bus_off_recupera();
     if (g_fail == 0) { std::printf("test_boot_can_stream: OK\n"); return 0; }
     std::printf("test_boot_can_stream: %d falha(s)\n", g_fail);
     return 1;

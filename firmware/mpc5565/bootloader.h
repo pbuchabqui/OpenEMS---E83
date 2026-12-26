@@ -1,10 +1,7 @@
-/* Estagio 1 do bootloader de 2 estagios (boot_proto.h, boot_entry.h). NAO executado em chip.
+/* Estagio 1 do bootloader de 2 estagios (boot_proto.h, boot_image.h). NAO executado em chip.
  *
- * Fluxo: e83_boot_window() espera E83_BOOT_WINDOW_MS por um byte 'W' (boot_proto.h); sem ele, retorna false e
- * quem chamou (bootloader_main.c, a escrever) pula direto para o estagio 2 sem tocar em CAN nem em Flash.
- * Com 'W', e83_boot_update_loop() processa S/P/E (mesmo protocolo e mesmo motor do bam_flasher.c, so que
- * recebendo os bytes por boot_can_stream.h em vez da eSCI) ate receber 'J', quando retorna - quem chamou entao
- * chama e83_boot_jump_to_app(), que nao retorna. */
+ * O salto entrega o chip ao estagio 2 como num reset: o crt0 e o main dele refazem tudo, inclusive o FMPLL. Por isso
+ * o CAN (que conta no clock do sistema) e parado antes. */
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -13,15 +10,15 @@
 extern "C" {
 #endif
 
-/* Espera window_ms por 'W'; dá kick no watchdog enquanto espera. true: 'W' recebido (entrar em modo
- * atualizacao); false: tempo esgotado sem nada (ou so lixo, ignorado) - pular para o estagio 2. */
-bool e83_boot_window(uint32_t window_ms);
+/* Confere cabecalho e CRC da imagem em M0, so com leitura protegida contra ECC. true: *entry e o _start dela. */
+bool e83_boot_app_valid(uint32_t *entry);
 
-/* Loop de comando (S/P/E/J) ate 'J'. So retorna depois de responder 'K' ao 'J'. */
-void e83_boot_update_loop(void);
+/* Janela de boot e, se pedido ou se nao houver app valido, modo de atualizacao. So retorna com um app valido:
+ * devolve o _start dele. */
+uint32_t e83_boot_run(void);
 
-/* Le o ponteiro em E83_STAGE2_ENTRY_PTR_ADDR e salta para la, com a marca de boot_entry.h armada. Nao retorna. */
-void e83_boot_jump_to_app(void) __attribute__((noreturn));
+/* Espera a ultima resposta sair, para o CAN e salta. */
+void e83_boot_jump(uint32_t entry) __attribute__((noreturn));
 
 #ifdef __cplusplus
 }

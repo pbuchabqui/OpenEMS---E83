@@ -18,13 +18,17 @@ extern "C" {
 
 void e83_bootcan_init(void);
 
+/* Recupera o controlador de bus-off. Chamar em toda espera. */
+void e83_bootcan_service(void);
+
 /* Tira um byte do proximo quadro com ID de comando ja recebido; false se nao ha nenhum pendente. */
 bool e83_bootcan_rx_pop(uint8_t *b);
 
 /* Empilha um byte no quadro de saida em montagem; manda sozinho ao completar 8 B. Sempre aceita (fila local). */
 void e83_bootcan_tx_push(uint8_t b);
 
-/* Manda o quadro de saida em montagem mesmo incompleto (DLC = bytes pendentes); nao-operacao se vazio. Chamar
+/* Espera limitada (100 ms, com kick no watchdog): sem ninguem no barramento o quadro e descartado.
+ * Manda o quadro de saida em montagem mesmo incompleto (DLC = bytes pendentes); nao-operacao se vazio. Chamar
  * depois de cada resposta, do mesmo jeito que o e83_uart_tx_kick() do bam_flasher_main.c. */
 void e83_bootcan_tx_kick(void);
 

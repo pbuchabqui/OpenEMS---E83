@@ -17,7 +17,7 @@ HANG=""; [ "${TRAP_HANG:-0}" = 1 ] && HANG=-DE83_TRAP_HANG
 "$CC" $ARCH -Wa,-mregnames -x assembler-with-cpp -I. -DE83_RAM_BOOT $HANG -c crt0.S -o "$OUT/crt0.o"
 "$CC" $ARCH -std=c99 -Wall -Wextra -Werror -fno-builtin -fno-tree-loop-distribute-patterns -c rt.c -o "$OUT/rt.o"
 objs="$OUT/crt0.o $OUT/rt.o"
-for n in bancada_main bancada clock intc timebase watchdog sysinfo uart boot_entry; do
+for n in bancada_main bancada clock intc timebase watchdog sysinfo uart; do
     "$CC" $ARCH -std=c99 -Wall -Wextra -Werror -I. $DEF -c $n.c -o "$OUT/$n.o"
     objs="$objs $OUT/$n.o"
 done

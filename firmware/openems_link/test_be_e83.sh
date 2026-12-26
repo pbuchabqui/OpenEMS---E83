@@ -47,6 +47,8 @@ run can $CXXFL -DE83_CAN_PADS_VERIFIED=1 $PORT/test_can_e83.cpp $PORT/can_e83.cp
 run adc $CXXFL -DEMS_HOST_TEST -DE83_ADC_PINS_VERIFIED=1 $PORT/test_adc_e83.cpp $PORT/adc_e83.cpp
 cobj "$OUT/uart.o" $MPC/uart.c -DE83_UART_PADS_VERIFIED=1
 run uart $CXXFL -DE83_UART_PADS_VERIFIED=1 $PORT/test_uart_e83.cpp $PORT/uart_e83.cpp "$OUT/uart.o"
+run boot_can_stream $CXXFL $MPC/test_boot_can_stream.cpp $MPC/boot_can_stream.cpp
+run bootloader $CXXFL $MPC/test_bootloader.cpp $MPC/bootloader.cpp
 echo "test-be: $n testes do port da E83 em big-endian (qemu-ppc) sem falha"
-[ "$n" = 8 ] || fail=1
+[ "$n" = 10 ] || fail=1
 exit $fail

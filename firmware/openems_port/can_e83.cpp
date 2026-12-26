@@ -167,6 +167,17 @@ bool init_module() {
 
 extern "C" void e83_can_clock_ok(int ok) noexcept { g_clock_ok = ok != 0; }
 
+extern "C" bool e83_can_tx_idle(void) noexcept {
+    return !g_ready || ((rd(mb_addr(kTxMb)) >> kCodeShift) & 0xEu) != kCodeTxData;
+}
+
+extern "C" bool e83_can_stop(void) noexcept {
+    if (!g_ready) { return true; }
+    g_ready = false;
+    wr(kMcr, rd(kMcr) | kMcrFrz | kMcrHalt);
+    return wait_mcr(kMcrFrzAck, kMcrFrzAck);
+}
+
 namespace ems::hal {
 
 void can0_init() noexcept {

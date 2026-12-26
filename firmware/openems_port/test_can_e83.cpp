@@ -270,6 +270,17 @@ int main() {
     CHECK(!can0_rx_pop(r) && can0_get_init_faults() == 2u);
     bus_rx(302u, 1u, d);
     CHECK(can0_rx_pop(r) && r.id == 302u);
+
+    /* Parada antes do salto do bootloader: congela, nao toca mais no modulo, e o init religa. */
+    CHECK(e83_can_tx_idle() && can0_tx(f) && !e83_can_tx_idle());
+    tx_done();
+    CHECK(e83_can_tx_idle() && e83_can_stop());
+    CHECK(frozen() && (mcr & HALT));
+    CHECK(!can0_tx(f) && !can0_rx_pop(r) && e83_can_tx_idle());
+    const unsigned before = accesses;
+    CHECK(e83_can_stop() && accesses == before);
+    can0_init();
+    CHECK(can0_get_init_faults() == 2u && !frozen() && can0_tx(f));
     CHECK(violations == 0u);
 #endif
     std::printf("test_can_e83%s: %d PASS, %d FAIL\n", E83_CAN_PADS_VERIFIED ? "" : " (portao desligado)", g_pass, g_fail);

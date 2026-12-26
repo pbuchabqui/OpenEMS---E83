@@ -93,7 +93,7 @@ echo "link-openems: OpenEMS $COMMIT: $n fontes de engine/drv/app compilados (bac
 # E83: crt0, runtime, HAL e eTPU (mesmos fontes do check.sh).
 "$CC" $ARCH -Wa,-mregnames -x assembler-with-cpp -I"$MPC" -c "$MPC/crt0.S" -o "$OUT/obj/crt0.o" || bad "crt0.S"
 "$CC" $ARCH -std=c99 -Wall -Wextra -Werror -fno-builtin -fno-tree-loop-distribute-patterns -c "$MPC/rt.c" -o "$OUT/obj/rt.o" || bad "rt.c"
-for n in clock flash_biu intc timebase watchdog sysinfo flash_nvm boot_entry; do "$CC" $CFL -c "$MPC/$n.c" -o "$OUT/obj/$n.o" || bad "$n.c"; done
+for n in clock flash_biu intc timebase watchdog sysinfo flash_nvm; do "$CC" $CFL -c "$MPC/$n.c" -o "$OUT/obj/$n.o" || bad "$n.c"; done
 E="$OUT/etpu"; mkdir -p "$E"
 cp ../etpu/lib/*.c ../etpu/lib/*.h ../etpu/e83/etpu_init.c ../etpu/e83/*.h "$E/"
 for n in etpu_util etpu_crank etpu_cam etpu_fuel etpu_spark etpu_knock etpu_init; do
@@ -236,7 +236,7 @@ grep -qi 'stm32h562' "$MAIN" && bad "main_e83.cpp menciona stm32h562"
 "$CC" $ARCH -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none -Wl,--orphan-handling=error \
     -T "$MPC/mpc5565_e83.ld" -Wl,--no-undefined -Wl,-Map,"$OUT/e83_openems.map" \
     "$OUT/obj/crt0.o" "$OUT/obj/rt.o" "$OUT/obj/clock.o" "$OUT/obj/flash_biu.o" "$OUT/obj/intc.o" "$OUT/obj/timebase.o" \
-    "$OUT/obj/watchdog.o" "$OUT/obj/sysinfo.o" "$OUT/obj/flash_nvm.o" "$OUT/obj/boot_entry.o" "$OUT/obj/nvm_log.o" "$OUT/obj/nvm_e83.o" "$OUT/obj/can_e83.o" "$OUT/obj/uart.o" "$OUT/obj/uart_e83.o" "$OUT/obj/adc_e83.o" \
+    "$OUT/obj/watchdog.o" "$OUT/obj/sysinfo.o" "$OUT/obj/flash_nvm.o" "$OUT/obj/nvm_log.o" "$OUT/obj/nvm_e83.o" "$OUT/obj/can_e83.o" "$OUT/obj/uart.o" "$OUT/obj/uart_e83.o" "$OUT/obj/adc_e83.o" \
     "$E"/etpu_*.o "$OUT/obj/main.o" "$OUT/obj/etpu_port.o" "$OUT/obj/hal_inert.o" $objs -lgcc -o "$OUT/e83_openems.elf" 2> "$OUT/link.err" \
     || { bad "link: $(grep -m5 -E 'error|undefined|ASSERT|orphan|overflow' "$OUT/link.err" | tr '\n' ' ')"; exit 1; }
 
@@ -258,6 +258,36 @@ for s in $("$OBJDUMP" -d -M raw --no-show-raw-insn "$OUT/e83_openems.elf" \
            | awk -F'\t' 'NF >= 2 { split($2, a, " "); if (a[1] != "mtspr" && a[1] != "mfspr") next;
                                    split(a[2], o, ","); print (a[1] == "mtspr") ? o[1] : o[2] }' | sort -un); do
     case " $ok_spr " in *" $s "*) ;; *) bad "SPR $s nao esta na lista conferida do e200z6" ;; esac
+done
+
+# Imagem do estagio 2 para o bootloader: de M0 em diante (sem o RCHW, que e do estagio 1), com length e crc no cabecalho.
+if "${OBJCOPY_PPC:-powerpc-linux-gnu-objcopy}" -O binary --remove-section .rchw --gap-fill 0xFF "$OUT/e83_openems.elf" "$OUT/app.raw" \
+    && python3 "$MPC/tools/carimba_app.py" "$OUT/app.raw" "$OUT/e83_openems_app.bin"; then
+    "$HOSTCXX" -std=c++17 -O2 -Wall -Wextra -Werror -DE83_HOST_TEST -DE83_XTAL_HZ=$XTAL -I$PORT -I$MPC -I$OE/src \
+        "$MPC/test_bootloader.cpp" "$MPC/bootloader.cpp" -o "$OUT/t_bootloader" \
+        && "$OUT/t_bootloader" "$OUT/e83_openems_app.bin" || bad "teste de host do bootloader"
+else
+    bad "imagem do estagio 2 nao gerada"
+fi
+"$HOSTCXX" -std=c++17 -Wall -Wextra -Werror -DE83_HOST_TEST -DE83_XTAL_HZ=$XTAL -I$PORT -I$MPC -I$OE/src \
+    "$MPC/test_boot_can_stream.cpp" "$MPC/boot_can_stream.cpp" -o "$OUT/t_boot_can" && "$OUT/t_boot_can" || bad "teste de host do boot_can_stream"
+# Estagio 1, com os pads do CAN ligados e desligados: com 0 o compilador descarta o driver.
+for v in 1 0; do
+    b="$OUT/boot$v"
+    OPENEMS_COMMIT="$COMMIT" E83_XTAL_HZ=$XTAL CAN_PADS=$v WRITE_VERIFIED=$v ERASE_VERIFIED=$v BUILD_DIR="$b" \
+        "$MPC/build_bootloader.sh" > "$b.log" 2>&1 || { bad "build_bootloader.sh (pads $v): $(grep -m3 -E 'error|ASSERT|overflow' "$b.log" | tr '\n' ' ')"; continue; }
+    elf="$b/bootloader/e83_bootloader.elf"
+    fora=$("$OBJDUMP" -d -M raw "$elf" \
+        | awk -F'\t' 'NF >= 3 { split($3, a, " "); m = a[1]; if (m == "" || m == ".long") next;
+                                if (m == "sync" && $2 ~ /^7c 00 04 ac/) m = "msync"; print m }' | sort -u \
+        | comm -23 - "$OUT/z6.txt" | tr '\n' ' ')
+    [ -z "$fora" ] || bad "bootloader (pads $v): mnemonicos fora do e200z6: $fora"
+    for s in $("$OBJDUMP" -d -M raw --no-show-raw-insn "$elf" \
+               | awk -F'\t' 'NF >= 2 { split($2, a, " "); if (a[1] != "mtspr" && a[1] != "mfspr") next;
+                                       split(a[2], o, ","); print (a[1] == "mtspr") ? o[1] : o[2] }' | sort -un); do
+        case " $ok_spr " in *" $s "*) ;; *) bad "bootloader (pads $v): SPR $s fora da lista" ;; esac
+    done
+    echo "link-openems: bootloader (pads $v): $(stat -c %s "$b/bootloader/e83_bootloader.bin") B de 16384 (L0)"
 done
 
 # O simulador da falha de ignicao nao roda aqui (lento); so se confere que ainda compila.

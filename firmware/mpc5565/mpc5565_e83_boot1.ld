@@ -15,9 +15,8 @@ _stack_top = ORIGIN(RAM) + LENGTH(RAM);
 
 SECTIONS
 {
-    /* RCHW no inicio de L0 (RM Tabela 4-9); o vetor de reset e a palavra seguinte (Tabela 4-4). Mesma secao
-       .rchw do crt0.S do estagio 2 - so que aqui ela E o unico RCHW real da Flash inteira: o estagio 2 nunca
-       tem o seu proprio (so o ponteiro em E83_STAGE2_ENTRY_PTR_ADDR, boot_entry.h). */
+    /* RCHW no inicio de L0 (RM Tabela 4-9) e vetor de reset na palavra seguinte (Tabela 4-4). O .rchw que o app
+       tambem emite nao entra na imagem dele (link_openems.sh). */
     .rchw 0x00000000 : { KEEP(*(.rchw)) } > FLASH
 
     . = 0x00000004;

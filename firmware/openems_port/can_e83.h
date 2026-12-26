@@ -38,6 +38,13 @@
 /* O main chama antes do can0_init: sem o FMPLL travado o bit timing esta errado e o driver nao sai de freeze. */
 extern "C" void e83_can_clock_ok(int ok) noexcept;
 
+/* false enquanto um quadro de TX esta pendente. */
+extern "C" bool e83_can_tx_idle(void) noexcept;
+
+/* Para o modulo em freeze (CNTX recessivo), no fim do quadro em curso; o can0_init() religa. Para quem vai mexer no
+ * clock do sistema, de onde sai o bit timing. false se o freeze nao foi confirmado. */
+extern "C" bool e83_can_stop(void) noexcept;
+
 #ifdef E83_HOST_TEST
 uint32_t e83_test_can_rd(uint32_t addr);
 void e83_test_can_wr(uint32_t addr, uint32_t v);

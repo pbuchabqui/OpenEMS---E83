@@ -8,9 +8,10 @@
  * Protocolo (eSCI A, 115200, depois do PLL travar; ver tools/bam_flash_sender.py):
  *   'S'                                      -> 'K'                         ping/handshake
  *   'P' addr[4 LE] len[4 LE] dado[len] crc[4 LE]  -> 'K' crc_lido[4 LE] | 'F'   programa (len <= 32, multiplo de 8)
- *   'E' indice[4 LE]                         -> 'K' | 'F'                   apaga o bloco de indice (e83_flash_blocks)
- * Qualquer byte de comando desconhecido e ignorado (resincroniza sozinho). Timeout de 2 s sem byte novo no meio
- * de um comando: aborta e volta a esperar o proximo comando (nao trava esperando um PC que caiu).
+ *   'E' indice[4 LE] crc[4 LE]               -> 'K' | 'F'                   apaga o bloco de indice (e83_flash_blocks)
+ * O crc do 'P' cobre addr+len+dado e o do 'E' o indice; crc_lido cobre so o dado relido. Byte de comando
+ * desconhecido e ignorado. Quadro invalido, ou 2 s sem byte novo no meio dele: descarta a entrada ate haver silencio
+ * e responde 'F'.
  */
 #include "bam_flasher.h"
 #include "clock.h"
@@ -21,21 +22,22 @@
 #include "watchdog.h"
 
 #define CMD_TIMEOUT_TB (2ull * E83_FSYS_HZ)
+#define DRAIN_SILENCE_TB (E83_FSYS_HZ / 20ull)   /* 50 ms: acima do atraso tipico de um adaptador USB-serial */
 
-static int read_byte_timeout(uint8_t *b)
+static int read_byte_timeout(uint8_t *b, uint64_t timeout_tb)
 {
     const uint64_t t0 = e83_tb_read();
     for (;;) {
         e83_wdt_kick();
         if (e83_uart_rx_pop(b)) { return 1; }
-        if (e83_tb_read() - t0 > CMD_TIMEOUT_TB) { return 0; }
+        if (e83_tb_read() - t0 > timeout_tb) { return 0; }
     }
 }
 
 static int read_bytes_timeout(uint8_t *buf, uint32_t n)
 {
     for (uint32_t i = 0u; i < n; ++i) {
-        if (!read_byte_timeout(&buf[i])) { return 0; }
+        if (!read_byte_timeout(&buf[i], CMD_TIMEOUT_TB)) { return 0; }
     }
     return 1;
 }
@@ -61,31 +63,36 @@ static void write_le32(uint32_t v)
 
 #define PAYLOAD_MAX 32u   /* E83_NVM_PAGE: maior pagina que o modulo de Flash programa de uma vez */
 
+/* O resto de um quadro recusado nao pode ser lido como comando: um 'E' solto nos dados apagaria um bloco. */
+static void reject(void)
+{
+    const uint64_t t0 = e83_tb_read();
+    uint8_t b;
+    while (e83_tb_read() - t0 < E83_FSYS_HZ && read_byte_timeout(&b, DRAIN_SILENCE_TB)) {}
+    write_byte('F');
+}
+
 static void cmd_program(void)
 {
-    uint8_t hdr[8];
-    if (!read_bytes_timeout(hdr, sizeof hdr)) { return; }   /* timeout: sem resposta, o PC reenvia */
-    const uint32_t addr = load_le32(hdr);
-    const uint32_t len = load_le32(hdr + 4);
-    if (len == 0u || len > PAYLOAD_MAX) { write_byte('F'); return; }
-    uint8_t payload[PAYLOAD_MAX];
-    if (!read_bytes_timeout(payload, len)) { return; }
+    uint8_t f[8u + PAYLOAD_MAX];
     uint8_t crcb[4];
-    if (!read_bytes_timeout(crcb, sizeof crcb)) { return; }
-    if (e83_flasher_crc32(payload, len, 0u) != load_le32(crcb)) { write_byte('F'); return; }   /* transferencia corrompida */
-    if (!e83_flasher_program(addr, payload, len)) { write_byte('F'); return; }
+    if (!read_bytes_timeout(f, 8u)) { reject(); return; }
+    const uint32_t addr = load_le32(f);
+    const uint32_t len = load_le32(f + 4);
+    if (len == 0u || len > PAYLOAD_MAX) { reject(); return; }
+    if (!read_bytes_timeout(f + 8, len) || !read_bytes_timeout(crcb, sizeof crcb)) { reject(); return; }
+    if (e83_flasher_crc32(f, 8u + len, 0u) != load_le32(crcb)) { reject(); return; }
     uint8_t back[PAYLOAD_MAX];
-    if (!e83_flasher_read(addr, back, len)) { write_byte('F'); return; }
+    if (!e83_flasher_program(addr, f + 8, len) || !e83_flasher_read(addr, back, len)) { write_byte('F'); return; }
     write_byte('K');
     write_le32(e83_flasher_crc32(back, len, 0u));   /* o PC confere contra o crc do arquivo original */
 }
 
 static void cmd_erase(void)
 {
-    uint8_t idxb[4];
-    if (!read_bytes_timeout(idxb, sizeof idxb)) { return; }
-    const uint32_t idx = load_le32(idxb);
-    if (!e83_flasher_erase_start(idx)) { write_byte('F'); return; }
+    uint8_t f[8];
+    if (!read_bytes_timeout(f, sizeof f) || e83_flasher_crc32(f, 4u, 0u) != load_le32(f + 4)) { reject(); return; }
+    if (!e83_flasher_erase_start(load_le32(f))) { write_byte('F'); return; }
     int8_t r;
     do { e83_wdt_kick(); r = e83_flasher_erase_poll(); } while (r == 0);
     write_byte(r == 1 ? 'K' : 'F');
@@ -109,7 +116,7 @@ int main(void)
     for (;;) {
         e83_wdt_kick();
         uint8_t cmd;
-        if (!read_byte_timeout(&cmd)) { continue; }
+        if (!read_byte_timeout(&cmd, CMD_TIMEOUT_TB)) { continue; }
         switch (cmd) {
         case 'S': write_byte('K'); break;
         case 'P': cmd_program(); break;

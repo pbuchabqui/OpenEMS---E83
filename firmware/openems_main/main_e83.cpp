@@ -84,7 +84,6 @@
 extern "C" {
 #include "can_e83.h"
 #include "uart.h"
-#include "boot_entry.h"
 #include "clock.h"
 #include "flash_biu.h"
 #include "intc.h"
@@ -230,14 +229,7 @@ static void openems_init() noexcept {
     e83_reset_cause_capture();
 
     // 1) E83: FMPLL a 80 MHz e wait states da Flash para 80 MHz (no lugar do system_stm32_init).
-    // Se o estagio 1 do bootloader de 2 estagios (boot_entry.h) ja saltou para ca, o FMPLL ja foi travado por
-    // ele: religar o e83_clock_init() reconfiguraria os divisores do zero e esperaria uma nova busca de
-    // travamento, podendo interromper o clock do sistema no meio de algo que o estagio 1 tenha em andamento.
-    if (e83_boot_entry_reason == E83_BOOT_REASON_JUMPED) {
-        g_clock_ok = true;
-    } else {
-        g_clock_ok = e83_clock_init() == E83_CLOCK_OK;
-    }
+    g_clock_ok = e83_clock_init() == E83_CLOCK_OK;
     if (g_clock_ok) { e83_flash_biu_init(); }
     e83_nvm_flash_init(g_clock_ok ? 1 : 0);   // E83: gravar/apagar a NVM so com o PLL travado (errata e605)
     e83_can_clock_ok(g_clock_ok ? 1 : 0);     // E83: sem o PLL o bit timing do CAN estaria errado
