@@ -3,11 +3,16 @@
 #include "flash_nvm.h"     /* e83_nvm_safe_copy (crt0.S), E83_NVM_DW/E83_NVM_PAGE via nvm_layout.h */
 #include "nvm_layout.h"
 
-/* Mesmos registradores do flash_nvm.c (RM Tabela 13-4): um unico modulo de Flash, duas tabelas de bloco. */
+/* Mesmos registradores do flash_nvm.c (RM Tabela 13-4), mais o HLR/HSR do array alto (bam_flasher.h): um
+ * unico modulo de Flash, tres registradores de bloqueio. Offset do HLR (0x08) e senha (0xB2B22222) e do HSR
+ * (0x14) vieram do mesmo cruzamento com a fonte aberta de terceiros que confirmou a tabela em si - encaixam
+ * exatamente no espaco entre LMLR e SLMLR, sem sobrepor nada que o flash_nvm.c ja usa. */
 #define FLASH_MCR_ADDR   (E83_FLASH_REG_BASE + 0x00u)
 #define FLASH_LMLR_ADDR  (E83_FLASH_REG_BASE + 0x04u)
+#define FLASH_HLR_ADDR   (E83_FLASH_REG_BASE + 0x08u)
 #define FLASH_SLMLR_ADDR (E83_FLASH_REG_BASE + 0x0Cu)
 #define FLASH_LMSR_ADDR  (E83_FLASH_REG_BASE + 0x10u)
+#define FLASH_HSR_ADDR   (E83_FLASH_REG_BASE + 0x14u)
 
 #define MCR_EER  0x00008000u
 #define MCR_RWE  0x00004000u
@@ -20,6 +25,7 @@
 #define MCR_EHV  0x00000001u
 #define LMLR_LME  0x80000000u
 #define SLMLR_SLE 0x80000000u
+#define HLR_HBE   0x80000000u
 
 #define TB_PER_MS (E83_FSYS_HZ / 1000u)
 #define PROGRAM_TIMEOUT_TB (20u * TB_PER_MS)
@@ -27,28 +33,34 @@
  * do DS para cada tamanho possivel de bloco M. */
 #define ERASE_TIMEOUT_TB(size) ((6000ull * TB_PER_MS) * (((uint64_t)(size) + 65535u) / 65536u))
 
-/* Tabela de blocos. Geometria de L0-L5 e M0/M1 (tamanho e endereco): cruzada com o driver de boot serial do
- * RTEMS para a mesma familia de chip (MPC5553/5554/5566/5567, fonte aberta, nao o RM da GM) - bate exatamente
- * com L4/L5 (64 KB cada, ja confirmados por este projeto via nvm_layout.h) e da os tamanhos que faltavam de
- * L1-L3 e os dois blocos M. O bit de cada um (LLOCK para L0-L5, MLOCK para M0/M1 - mesmo par de registradores
- * LMLR/SLMLR do flash_nvm.c, MLOCK e os 4 bits logo acima dos 16 do LLOCK) segue "bit da posicao = indice do
- * bloco no array", do mesmo jeito que o RM ja confirma para L4/L5. A MPC5565 nao aparece nominalmente nessa
- * fonte (so 5553/5554/5566/5567): a correspondencia exata de L4/L5 e o unico motivo para confiar no resto.
- *
- * Dali para frente (0x80000 em diante, a maior parte do espaco de codigo) fica um terceiro registrador,
- * separado do LMLR/SLMLR: HLR (senha 0xB2B22222 na mesma fonte), com 12 blocos de 128 KB para a Flash de 2 MB
- * (HB0-HB11, 0x80000-0x1FFFFF). Este arquivo ainda nao implementa HLR (endereco do registrador e do seletor
- * de apagamento correspondente nao confirmados aqui) - por isso esses blocos continuam com bit desconhecido. */
+/* Tabela de blocos. Geometria e bit de todos: cruzados com o driver de boot serial de terceiros, codigo
+ * aberto, para a mesma familia de chip (MPC5553/5554/5566/5567 - a MPC5565 nao aparece nominalmente la). Bate
+ * exatamente com L4/L5 (64 KB cada, ja confirmados por este projeto via nvm_layout.h): e essa batida exata
+ * que da confianca no resto, nao uma garantia por si so - nada disto foi medido na placa real.
+ * L0-L5 (LLOCK) e M0/M1 (MLOCK, os 4 bits logo acima dos 16 do LLOCK) ficam no par LMLR+SLMLR, "bit da
+ * posicao = indice do bloco no array", do jeito que o RM ja confirma para L4/L5. HB0-HB11 (HBLOCK) ficam no
+ * HLR (bam_flasher.h), mesmo padrao de bit, mas registrador proprio e sem par-sombra. */
 const struct e83_flash_block e83_flash_blocks[] = {
-    { 0x00000000u, 0x00004000u, 0u },   /* L0: RCHW + vetor (mpc5565_e83.ld), 16 KB */
-    { 0x00004000u, 0x00004000u, 1u },   /* L1: livre, 16 KB */
-    { 0x00008000u, 0x0000C000u, 2u },   /* L2: livre, 48 KB */
-    { 0x00014000u, 0x0000C000u, 3u },   /* L3: livre, 48 KB */
-    { E83_NVM_BLOCK_A, E83_NVM_BLOCK_SIZE, 4u },   /* L4 = E83_NVM_LSEL_A (nvm_layout.h), 64 KB */
-    { E83_NVM_BLOCK_B, E83_NVM_BLOCK_SIZE, 5u },   /* L5 = E83_NVM_LSEL_B (nvm_layout.h), 64 KB */
-    { 0x00040000u, 0x00020000u, 16u },  /* M0: 128 KB, MLOCK bit 0 = bit 16 do registrador */
-    { 0x00060000u, 0x00020000u, 17u },  /* M1: 128 KB, MLOCK bit 1 = bit 17 do registrador */
-    { 0x00080000u, 2u * 1024u * 1024u - 0x00080000u, E83_FLASH_BLOCK_UNKNOWN_BIT }, /* HB0-HB11: precisa do HLR */
+    { 0x00000000u, 0x00004000u, 0u, false },   /* L0: RCHW + vetor (mpc5565_e83.ld), 16 KB */
+    { 0x00004000u, 0x00004000u, 1u, false },   /* L1: livre, 16 KB */
+    { 0x00008000u, 0x0000C000u, 2u, false },   /* L2: livre, 48 KB */
+    { 0x00014000u, 0x0000C000u, 3u, false },   /* L3: livre, 48 KB */
+    { E83_NVM_BLOCK_A, E83_NVM_BLOCK_SIZE, 4u, false },   /* L4 = E83_NVM_LSEL_A (nvm_layout.h), 64 KB */
+    { E83_NVM_BLOCK_B, E83_NVM_BLOCK_SIZE, 5u, false },   /* L5 = E83_NVM_LSEL_B (nvm_layout.h), 64 KB */
+    { 0x00040000u, 0x00020000u, 16u, false },  /* M0: 128 KB, MLOCK bit 0 = bit 16 do registrador */
+    { 0x00060000u, 0x00020000u, 17u, false },  /* M1: 128 KB, MLOCK bit 1 = bit 17 do registrador */
+    { 0x00080000u, 0x00020000u, 0u, true },    /* HB0: 128 KB, HBLOCK bit 0 do HLR */
+    { 0x000A0000u, 0x00020000u, 1u, true },    /* HB1 */
+    { 0x000C0000u, 0x00020000u, 2u, true },    /* HB2 */
+    { 0x000E0000u, 0x00020000u, 3u, true },    /* HB3 */
+    { 0x00100000u, 0x00020000u, 4u, true },    /* HB4 */
+    { 0x00120000u, 0x00020000u, 5u, true },    /* HB5 */
+    { 0x00140000u, 0x00020000u, 6u, true },    /* HB6 */
+    { 0x00160000u, 0x00020000u, 7u, true },    /* HB7 */
+    { 0x00180000u, 0x00020000u, 8u, true },    /* HB8 */
+    { 0x001A0000u, 0x00020000u, 9u, true },    /* HB9 */
+    { 0x001C0000u, 0x00020000u, 10u, true },   /* HB10 */
+    { 0x001E0000u, 0x00020000u, 11u, true },   /* HB11: termina em 0x001FFFFF, fim da Flash de 2 MB */
 };
 const uint32_t e83_flash_blocks_count = (uint32_t)(sizeof e83_flash_blocks / sizeof e83_flash_blocks[0]);
 
@@ -94,6 +106,7 @@ static int s_erase_aborted;
 static uint64_t s_erase_t0;
 static uint32_t s_erase_bit;
 static uint32_t s_erase_size;
+static bool s_erase_high;
 
 void e83_flasher_init(int clock_ok) E83_NOEXCEPT { s_ready = clock_ok != 0; }
 
@@ -125,9 +138,17 @@ static int flash_idle(void)
     return (mcr & MCR_DONE) != 0u && (mcr & (MCR_PGM | MCR_PSUS | MCR_ERS | MCR_ESUS | MCR_EHV)) == 0u;
 }
 
-static int block_unlock(uint32_t bit)
+/* Array alto (blk->high): um registrador so, sem par-sombra (bam_flasher.h). Array baixo/medio: os mesmos
+ * dois registradores redundantes do flash_nvm.c - so destrava se os DOIS concordarem. */
+static int block_unlock(const struct e83_flash_block *blk)
 {
-    const uint32_t mask = 1u << bit;
+    const uint32_t mask = 1u << blk->lock_bit;
+    if (blk->high) {
+        if ((RD(FLASH_HLR_ADDR) & HLR_HBE) == 0u) { WR(FLASH_HLR_ADDR, E83_FLASH_HLR_PASSWORD); }
+        if ((RD(FLASH_HLR_ADDR) & HLR_HBE) == 0u) { return 0; }
+        WR(FLASH_HLR_ADDR, RD(FLASH_HLR_ADDR) & ~mask);
+        return (RD(FLASH_HLR_ADDR) & mask) == 0u;
+    }
     if ((RD(FLASH_LMLR_ADDR) & LMLR_LME) == 0u) { WR(FLASH_LMLR_ADDR, E83_FLASH_LMLR_PASSWORD); }
     if ((RD(FLASH_SLMLR_ADDR) & SLMLR_SLE) == 0u) { WR(FLASH_SLMLR_ADDR, E83_FLASH_SLMLR_PASSWORD); }
     if ((RD(FLASH_LMLR_ADDR) & LMLR_LME) == 0u || (RD(FLASH_SLMLR_ADDR) & SLMLR_SLE) == 0u) { return 0; }
@@ -136,12 +157,15 @@ static int block_unlock(uint32_t bit)
     return (RD(FLASH_LMLR_ADDR) & mask) == 0u && (RD(FLASH_SLMLR_ADDR) & mask) == 0u;
 }
 
-static void block_lock(uint32_t bit)
+static void block_lock_raw(uint32_t bit, bool high)
 {
     const uint32_t mask = 1u << bit;
+    if (high) { WR(FLASH_HLR_ADDR, RD(FLASH_HLR_ADDR) | mask); return; }
     WR(FLASH_LMLR_ADDR, RD(FLASH_LMLR_ADDR) | mask);
     WR(FLASH_SLMLR_ADDR, RD(FLASH_SLMLR_ADDR) | mask);
 }
+
+static void block_lock(const struct e83_flash_block *blk) { block_lock_raw(blk->lock_bit, blk->high); }
 
 static void mcr_set(uint32_t bits) { WR(FLASH_MCR_ADDR, (RD(FLASH_MCR_ADDR) & ~(MCR_EER | MCR_RWE)) | bits); }
 static void mcr_clear(uint32_t bits) { WR(FLASH_MCR_ADDR, RD(FLASH_MCR_ADDR) & ~(MCR_EER | MCR_RWE | bits)); }
@@ -170,7 +194,7 @@ bool e83_flasher_program(uint32_t addr, const void *src, uint32_t len) E83_NOEXC
         return false;
     }
     if (!flash_idle()) { ++e83_flasher_diag.refused; return false; }
-    if (!block_unlock(blk->lock_bit)) { block_lock(blk->lock_bit); ++e83_flasher_diag.refused; return false; }
+    if (!block_unlock(blk)) { block_lock(blk); ++e83_flasher_diag.refused; return false; }
     PREFETCH(0);
     mcr_set(MCR_PGM);
     MSYNC();
@@ -193,7 +217,7 @@ bool e83_flasher_program(uint32_t addr, const void *src, uint32_t len) E83_NOEXC
     mcr_clear(MCR_EHV);
     mcr_clear(MCR_PGM);
     PREFETCH(1);
-    block_lock(blk->lock_bit);
+    block_lock(blk);
     if (ok && !peg) { ++e83_flasher_diag.peg_failures; }
     return ok && peg;
 }
@@ -210,18 +234,19 @@ bool e83_flasher_erase_start(uint32_t idx) E83_NOEXCEPT
         ++e83_flasher_diag.refused;
         return false;
     }
-    if (!block_unlock(blk->lock_bit)) { block_lock(blk->lock_bit); ++e83_flasher_diag.refused; return false; }
+    if (!block_unlock(blk)) { block_lock(blk); ++e83_flasher_diag.refused; return false; }
+    const uint32_t sel_addr = blk->high ? FLASH_HSR_ADDR : FLASH_LMSR_ADDR;
     const uint32_t sel = 1u << blk->lock_bit;
     PREFETCH(0);
     mcr_set(MCR_ERS);
     MSYNC();
-    WR(FLASH_LMSR_ADDR, sel);
+    WR(sel_addr, sel);
     MSYNC();
-    if (RD(FLASH_LMSR_ADDR) != sel) {
-        WR(FLASH_LMSR_ADDR, 0u);
+    if (RD(sel_addr) != sel) {
+        WR(sel_addr, 0u);
         mcr_clear(MCR_ERS);
         PREFETCH(1);
-        block_lock(blk->lock_bit);
+        block_lock(blk);
         ++e83_flasher_diag.refused;
         return false;
     }
@@ -233,6 +258,7 @@ bool e83_flasher_erase_start(uint32_t idx) E83_NOEXCEPT
     s_erase_t0 = TB();
     s_erase_bit = blk->lock_bit;
     s_erase_size = blk->size;
+    s_erase_high = blk->high;
     return true;
 }
 
@@ -251,7 +277,7 @@ int8_t e83_flasher_erase_poll(void) E83_NOEXCEPT
     mcr_clear(MCR_EHV);
     mcr_clear(MCR_ERS);
     PREFETCH(1);
-    block_lock(s_erase_bit);
+    block_lock_raw(s_erase_bit, s_erase_high);
     s_erasing = 0;
     if (!s_erase_aborted && !peg) { ++e83_flasher_diag.peg_failures; }
     return (!s_erase_aborted && peg) ? 1 : -1;

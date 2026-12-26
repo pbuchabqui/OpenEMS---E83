@@ -3,19 +3,20 @@
  * pequena roda na SRAM via boot serial e grava a Flash de verdade, sem JTAG.
  *
  * Reaproveita a mesma sequencia de registradores do flash_nvm.c (RM 13.4.2.3/13.4.2.4: destrava, PGM/ERS +
- * interlock + EHV, espera DONE, confere PEG, destrava), so que parametrizada pelo bit de bloco em vez de fixa
- * em L4/L5.
+ * interlock + EHV, espera DONE, confere PEG, destrava), so que parametrizada pelo bloco em vez de fixa em L4/L5.
  *
- * O QUE JA TEM E O QUE AINDA FALTA (nao e seguranca de mais, e dado que falta medir na placa): a geometria e o
- * bit de L0-L5 e M0/M1 (bam_flasher.c) cruzam com o driver de boot serial de codigo aberto do RTEMS para a
- * mesma familia de chip (MPC5553/5554/5566/5567 - a MPC5565 nao aparece nominalmente la), e batem exatamente
- * com L4/L5 (64 KB, ja confirmados por este projeto via nvm_layout.h): e essa batida exata que da confianca
- * no resto da tabela, nao uma garantia por si so. M0 e M1 cobrem 0x0004_0000-0x0007_FFFF (256 KB), que e onde
- * o `mpc5565_e83.ld` comeca o codigo de verdade - mas so os primeiros 256 KB dele. Dali em diante (ate
- * 0x001F_FFFF, a maior parte do espaco de codigo) fica um TERCEIRO registrador (HLR, nao o LMLR/SLMLR que
- * este arquivo usa) que ainda nao foi implementado aqui — por isso esses blocos continuam recusados. Nenhum
- * numero disto foi medido na placa real; o portao (abaixo) continua desligado por padrao independente da
- * tabela. */
+ * DOIS CONJUNTOS DE REGISTRADOR DE BLOQUEIO, pelo mesmo cruzamento com o driver de boot serial de codigo
+ * aberto do RTEMS para a mesma familia de chip (MPC5553/5554/5566/5567 - a MPC5565 nao aparece nominalmente
+ * la; a geometria de L4/L5 batendo exatamente com o que este projeto ja tinha confirmado via nvm_layout.h e
+ * o motivo para confiar no resto, nao uma garantia por si so):
+ *   - L0-L5 e M0/M1 (ate 0x0007_FFFF, 384 KB): LLOCK/MLOCK no par LMLR+SLMLR (os mesmos dois registradores
+ *     redundantes do flash_nvm.c - o bloco so destrava se os DOIS concordarem, por seguranca).
+ *   - HB0-HB11 (0x0008_0000-0x001F_FFFF, ~1,5 MB, onde fica a maior parte do codigo de verdade): HBLOCK no
+ *     HLR, um registrador a mais (offset 0x08 no bloco de registradores da Flash, entre o LMLR e o SLMLR -
+ *     achado cruzando a mesma fonte aberta com a senha de destrava que ela usa, 0xB2B22222), SEM par-sombra:
+ *     o array alto nao tem um "SHLR" equivalente ao SLMLR, entao so um registrador decide.
+ * Nenhum numero disto foi medido na placa real; os portoes (abaixo) continuam desligados por padrao
+ * independente da tabela, e cobrem os dois conjuntos de registrador igual. */
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -31,6 +32,7 @@ struct e83_flash_block {
     uint32_t addr;
     uint32_t size;
     uint32_t lock_bit;   /* E83_FLASH_BLOCK_UNKNOWN_BIT: bloco existe mas o bit nao foi confirmado - recusado */
+    bool high;           /* false: LLOCK/MLOCK no par LMLR+SLMLR. true: HBLOCK no HLR (sem par-sombra) */
 };
 extern const struct e83_flash_block e83_flash_blocks[];
 extern const uint32_t e83_flash_blocks_count;
@@ -49,6 +51,11 @@ extern const uint32_t e83_flash_blocks_count;
 /* Faixa do shadow row (plano, 1.1; mpc5565_e83.ld): nunca gravavel nem apagavel por aqui, portao ligado ou nao. */
 #define E83_SHADOW_ROW_BASE 0x00FFFC00u
 #define E83_SHADOW_ROW_SIZE 0x00000400u
+
+/* Senha de destrava do HLR (array alto, blocos com high=true): achada cruzando o mesmo driver aberto de
+ * terceiros que confirmou o offset do registrador (bam_flasher.c). As de L4/L5 ficam em nvm_layout.h, ja
+ * confirmadas pelo flash_nvm.c; esta e so do array alto, por isso mora aqui. */
+#define E83_FLASH_HLR_PASSWORD 0xB2B22222u
 
 void e83_flasher_init(int clock_ok) E83_NOEXCEPT;
 bool e83_flasher_write_enabled(void) E83_NOEXCEPT;
