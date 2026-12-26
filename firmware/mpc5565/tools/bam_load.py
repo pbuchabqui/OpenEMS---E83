@@ -189,7 +189,8 @@ def main() -> int:
             with socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW) as sock:
                 sock.bind((args.port,))
                 load(CanLink(sock), image, args.xtal, progress=progress)
-            print("carga completa; o eco confere. As imagens atuais so respondem pela serial")
+            print(f"carga completa; o eco confere. A imagem de leitura fala a 500 kbit/s; antes do le_flash.py: "
+                  f"sudo ip link set {args.port} down; sudo ip link set {args.port} up type can bitrate 500000 restart-ms 100")
         return 0
     except (LoadError, OSError) as e:
         print(f"\nfalhou: {e}", file=sys.stderr)

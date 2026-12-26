@@ -8,8 +8,6 @@ Este repositório é público: o backup da GM, a senha, o VIN e dados de imobili
 
 | Falta | Trava |
 |---|---|
-| **Imagem de bancada que lê a Flash inteira e o *shadow block*** e manda os bytes pela eSCI (nunca escreve) | etapa 2 |
-| **Programa do PC que grava em arquivo o que a leitura acima manda**, duas vezes, comparando o hash | etapa 2 |
 | **Medir na placa real a tabela de blocos do `bam_flasher.c`** (L0-L5, M0/M1 e agora também HB0-HB11, cobrindo a Flash de 2 MB inteira): todo o mapa e os três registradores de bloqueio (LMLR/SLMLR e o HLR, achado por offset) vêm de cruzar com uma fonte aberta de terceiros, nunca medidos num chip de verdade | etapa 2.2 |
 | **Serviço do watchdog externo (SBC).** Há só o gancho vazio `e83_sbc_service` (`mpc5565/bancada_main.c`): a placa pode reiniciar em ciclo (plano, 1.3) | etapa 3 |
 | **CAN e NVM na imagem de bancada** | etapas 4 e 5 |
@@ -74,11 +72,18 @@ A meia-palavra baixa da censura (`0x00FF_FDE2`) é **independente** da alta: con
    - `0x00FF_FDE2 = 0x55AA`: o chip comparou com a senha gravada na Flash, e a GM deixou a de fábrica. **Flash habilitada**: dá para fazer o backup.
    - `0x00FF_FDE2 ≠ 0x55AA`: o chip comparou com a senha pública. **Flash desabilitada**: a carga funciona, mas o backup por este caminho não.
 
-   O bit `DISNEX` do `SIU_CCR` separa os dois (ligado no primeiro caso); a imagem de leitura terá de conferi-lo antes de tocar na Flash.
-3. Para o dump em si falta uma segunda imagem (ou uma variação da mesma, atrás de um portão próprio, nunca o mesmo portão de apagamento): em vez de só reportar status pela eSCI, ela lê a Flash inteira e o *shadow block* e manda os bytes pela eSCI; do lado do PC, outro programa (que também falta) grava o que chega num arquivo. Rodar a leitura **duas vezes**, comparando o hash.
+   Com `BOOTCFG` = 01, o bit `DISNEX` do `SIU_CCR` separa os dois (ligado no primeiro caso). A imagem de leitura confere os dois campos e não toca na Flash bloqueada.
+3. **Backup.** Gerar a imagem de leitura, carregar e ler (`mpc5565/leitor.h`, `tools/le_flash.py`; testados só no PC). Ela não tem código que grave ou apague. Ligar o portão do caminho que já aceitou a carga: a carga confirma aqueles pinos.
+   ```
+   cd firmware/mpc5565
+   E83_XTAL_HZ=<cristal> UART_PADS=1 ./build_leitor.sh        # pelo CAN: CAN_PADS=1 OPENEMS_DIR=...
+   tools/bam_load.py serial /dev/ttyUSB0 <cristal> /tmp/e83-build/leitor/e83_leitor.bin
+   tools/le_flash.py serial /dev/ttyUSB0 ~/backup_e83_1
+   ```
+   Pelo CAN, trocar a taxa do `can0` para 500 kbit/s entre a carga e a leitura (o `bam_load.py` mostra o comando). O programa lê tudo duas vezes, compara e confere se o conteúdo faz sentido. São minutos: sem o SBC inibido, a placa pode reiniciar no meio.
 4. **Se o `bam_load.py` disser que a senha foi recusada** (o chip ecoa a senha e se cala), `0x00FF_FDE2` é `0x55AA` e a GM gravou uma senha própria de 64 bits, que não temos e **não há como adivinhar**. Este caminho termina aqui; o mesmo vale para o backup se a Flash estiver desabilitada.
 
-Passa (caminho B) se as duas leituras pela eSCI forem idênticas. Mesma ressalva do caminho A: prova a leitura, não a restauração.
+Passa (caminho B) se o `le_flash.py` terminar com "completo" (saída 0): duas leituras idênticas, nenhum trecho com erro de ECC, identificador de boot presente e *shadow block* coerente com a senha aceita. **"INCOMPLETO" não libera o apagamento.** Mesma ressalva do caminho A: prova a leitura, não a restauração.
 
 ### 2.3 Se A e B falharem os dois
 
@@ -151,7 +156,7 @@ Antes de carregar:
   - **Tensão da serial:** `TXDA`, `RXDA` e os pinos de boot são alimentados por `VDDEH6`, que o RM admite de 3,3 a 5 V. **Medir antes de ligar** e escolher o nível do adaptador igual.
   - **CAN:** o transceptor pode estar em repouso (controlado pelo SBC), e a e2279 pede `RXDA` em nível alto. O barramento precisa de terminação.
   - As duas exigem abrir o módulo, por causa dos pinos de boot.
-  - **Hoje o CAN só carrega:** as imagens de bancada e de gravação respondem apenas pela serial.
+  - **Pelo CAN funcionam a carga e o backup;** as imagens de bancada e de gravação ainda respondem apenas pela serial.
 - **Carga** (`mpc5565/tools/bam_load.py`, testado só contra um simulador):
   ```
   tools/bam_load.py serial /dev/ttyUSB0 <cristal em Hz> e83_bancada.bin --monitor

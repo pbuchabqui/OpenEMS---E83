@@ -388,6 +388,23 @@ done
 python3 tools/test_bam_load.py "$OUT/bancada_1/bancada/e83_bancada.bin" "$OUT/bam_flasher_1_1/bam_flasher/e83_bam_flasher.bin" \
     || bad "test_bam_load"
 
+# 12. Imagem de leitura para backup (leitor.h), pela serial; a do CAN precisa do OpenEMS e fica no link_openems.sh.
+hf="-O2 -Wall -Wextra -Werror -DE83_HOST_TEST -DE83_XTAL_HZ=${XTAL_CHECK}u -I."
+cc -std=c99 $hf -c leitor.c -o "$OUT/sim_leitor.o" && c++ -std=c++17 $hf sim_leitor.cpp "$OUT/sim_leitor.o" -o "$OUT/sim_leitor" \
+    && timeout 120 python3 tools/test_le_flash.py serial "$OUT/sim_leitor" || bad "test_le_flash (serial)"
+E83_XTAL_HZ=$XTAL_CHECK BUILD_DIR="$OUT/leitor_mudo" ./build_leitor.sh > /dev/null 2>&1 && bad "build_leitor.sh aceitou os dois portoes em 0"
+if E83_XTAL_HZ=$XTAL_CHECK UART_PADS=1 BUILD_DIR="$OUT/leitor_uart" ./build_leitor.sh > "$OUT/leitor.log" 2>&1; then
+    elf="$OUT/leitor_uart/leitor/e83_leitor.elf"
+    # So leitura: nada dos drivers que gravam ou apagam pode estar no ELF.
+    bad_syms=$("$NM" "$elf" | awk '$3 ~ /flasher|nvm_port|flash_biu|flash_blocks|etpu/ { print $3 }')
+    [ -z "$bad_syms" ] || bad "leitor: codigo que nao devia estar na imagem: $bad_syms"
+    [ -z "$("$NM" -u "$elf")" ] || bad "leitor: simbolos indefinidos"
+    audit "$elf" "$OUT/mnem_leitor.txt"
+    echo "check: leitor (serial): $(stat -c %s "${elf%.elf}.bin") B na SRAM; ${elf%.elf}.bin"
+else
+    bad "build_leitor.sh (serial): $(grep -m3 -E 'error|ASSERT' "$OUT/leitor.log" | tr '\n' ' ')"
+fi
+
 # Recusas do ../build_e83.sh (imagens de gravar), cada uma pelo motivo certo e antes de compilar. O ultimo campo e o
 # trecho esperado da mensagem; os cristais validos param so na falta do OPENEMS_DIR.
 recusa() {

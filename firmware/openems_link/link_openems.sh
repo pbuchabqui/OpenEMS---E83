@@ -284,24 +284,43 @@ for v in 1 0; do
 done
 timeout 180 python3 "$MPC/tools/test_boot_can_update.py" "$OUT/sim_boot1" "$OUT/sim_boot0" "$APP" \
     || bad "programa do PC (boot_can_update.py) contra o bootloader"
+audit_boot() {   # $1 = nome, $2 = ELF
+    local elf=$2 fora s
+    fora=$("$OBJDUMP" -d -M raw "$elf" \
+        | awk -F'\t' 'NF >= 3 { split($3, a, " "); m = a[1]; if (m == "" || m == ".long") next;
+                                if (m == "sync" && $2 ~ /^7c 00 04 ac/) m = "msync"; print m }' | sort -u \
+        | comm -23 - "$OUT/z6.txt" | tr '\n' ' ')
+    [ -z "$fora" ] || bad "$1: mnemonicos fora do e200z6: $fora"
+    for s in $("$OBJDUMP" -d -M raw --no-show-raw-insn "$elf" \
+               | awk -F'\t' 'NF >= 2 { split($2, a, " "); if (a[1] != "mtspr" && a[1] != "mfspr") next;
+                                       split(a[2], o, ","); print (a[1] == "mtspr") ? o[1] : o[2] }' | sort -un); do
+        case " $ok_spr " in *" $s "*) ;; *) bad "$1: SPR $s fora da lista" ;; esac
+    done
+}
 # Estagio 1, com os pads do CAN ligados e desligados: com 0 o compilador descarta o driver.
 for v in 1 0; do
     b="$OUT/boot$v"
     OPENEMS_COMMIT="$COMMIT" E83_XTAL_HZ=$XTAL CAN_PADS=$v WRITE_VERIFIED=$v ERASE_VERIFIED=$v BUILD_DIR="$b" \
         "$MPC/build_bootloader.sh" > "$b.log" 2>&1 || { bad "build_bootloader.sh (pads $v): $(grep -m3 -E 'error|ASSERT|overflow' "$b.log" | tr '\n' ' ')"; continue; }
     elf="$b/bootloader/e83_bootloader.elf"
-    fora=$("$OBJDUMP" -d -M raw "$elf" \
-        | awk -F'\t' 'NF >= 3 { split($3, a, " "); m = a[1]; if (m == "" || m == ".long") next;
-                                if (m == "sync" && $2 ~ /^7c 00 04 ac/) m = "msync"; print m }' | sort -u \
-        | comm -23 - "$OUT/z6.txt" | tr '\n' ' ')
-    [ -z "$fora" ] || bad "bootloader (pads $v): mnemonicos fora do e200z6: $fora"
-    for s in $("$OBJDUMP" -d -M raw --no-show-raw-insn "$elf" \
-               | awk -F'\t' 'NF >= 2 { split($2, a, " "); if (a[1] != "mtspr" && a[1] != "mfspr") next;
-                                       split(a[2], o, ","); print (a[1] == "mtspr") ? o[1] : o[2] }' | sort -un); do
-        case " $ok_spr " in *" $s "*) ;; *) bad "bootloader (pads $v): SPR $s fora da lista" ;; esac
-    done
+    audit_boot "bootloader (pads $v)" "$elf"
     echo "link-openems: bootloader (pads $v): $(stat -c %s "$b/bootloader/e83_bootloader.bin") B de 16384 (L0)"
 done
+
+# Imagem de backup (leitor.h) com o CAN ligado. A variante da serial e os testes comuns ficam no check.sh.
+f="-O2 -Wall -Wextra -Werror -DE83_HOST_TEST -DE83_XTAL_HZ=${XTAL}u -I$PORT -I$MPC -I$OE/src"
+"${HOSTCC:-gcc}" -std=c99 $f -c "$MPC/leitor.c" -o "$OUT/sim_lt.o" && "${HOSTCC:-gcc}" -std=c99 $f -c "$MPC/leitor_can.c" -o "$OUT/sim_ltc.o" \
+    && "$HOSTCXX" -std=c++17 $f -DSIM_CAN "$MPC/sim_leitor.cpp" "$MPC/boot_can_stream.cpp" "$OUT/sim_lt.o" "$OUT/sim_ltc.o" -o "$OUT/sim_leitor" \
+    && timeout 180 python3 "$MPC/tools/test_le_flash.py" can "$OUT/sim_leitor" || bad "programa de backup (le_flash.py) pelo CAN"
+if OPENEMS_COMMIT="$COMMIT" E83_XTAL_HZ=$XTAL CAN_PADS=1 UART_PADS=1 BUILD_DIR="$OUT/leitor" "$MPC/build_leitor.sh" > "$OUT/leitor.log" 2>&1; then
+    elf="$OUT/leitor/leitor/e83_leitor.elf"
+    audit_boot "leitor (CAN e serial)" "$elf"
+    grava=$("${NM:-powerpc-linux-gnu-nm}" "$elf" | awk '$3 ~ /flasher|nvm_port|flash_biu|flash_blocks/ { print $3 }')
+    [ -z "$grava" ] || bad "leitor: codigo que grava na imagem de leitura: $grava"
+    echo "link-openems: leitor (CAN e serial): $(stat -c %s "${elf%.elf}.bin") B de 16384 (SRAM)"
+else
+    bad "build_leitor.sh (CAN): $(grep -m3 -E 'error|ASSERT|overflow' "$OUT/leitor.log" | tr '\n' ' ')"
+fi
 
 # O simulador da falha de ignicao nao roda aqui (lento); so se confere que ainda compila.
 BUILD_DIR="$(dirname "$OUT")" bash "$HERE/sim_misfire/run.sh" --compila || bad "sim_misfire nao compila"
