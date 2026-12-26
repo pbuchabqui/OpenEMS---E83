@@ -6,13 +6,16 @@
  * interlock + EHV, espera DONE, confere PEG, destrava), so que parametrizada pelo bit de bloco em vez de fixa
  * em L4/L5.
  *
- * O QUE AINDA FALTA (nao e seguranca de mais, e dado que falta medir): nvm_layout.h so confirma os bits de L4
- * (bit 4) e L5 (bit 5) no LMLR/SLMLR, pelo comentario do proprio header ("LLOCKn = bloco em array base + n").
- * L0-L3 seguem o mesmo padrao por extensao direta (bit n = bloco n), mas sem medir na placa. Os blocos M0 em
- * diante (onde o `mpc5565_e83.ld` poe o codigo de verdade) nao tem bit nenhum levantado ainda — por isso esta
- * tabela NAO cobre gravar firmware de verdade, so o mecanismo em blocos que nao sao o alvo final. Completar a
- * tabela (e82_flash_blocks) exige o capitulo de Flash do RM aberto do lado de quem tiver a placa; ate la, todo
- * endereco em M0+ e recusado. */
+ * O QUE JA TEM E O QUE AINDA FALTA (nao e seguranca de mais, e dado que falta medir na placa): a geometria e o
+ * bit de L0-L5 e M0/M1 (bam_flasher.c) cruzam com o driver de boot serial de codigo aberto do RTEMS para a
+ * mesma familia de chip (MPC5553/5554/5566/5567 - a MPC5565 nao aparece nominalmente la), e batem exatamente
+ * com L4/L5 (64 KB, ja confirmados por este projeto via nvm_layout.h): e essa batida exata que da confianca
+ * no resto da tabela, nao uma garantia por si so. M0 e M1 cobrem 0x0004_0000-0x0007_FFFF (256 KB), que e onde
+ * o `mpc5565_e83.ld` comeca o codigo de verdade - mas so os primeiros 256 KB dele. Dali em diante (ate
+ * 0x001F_FFFF, a maior parte do espaco de codigo) fica um TERCEIRO registrador (HLR, nao o LMLR/SLMLR que
+ * este arquivo usa) que ainda nao foi implementado aqui — por isso esses blocos continuam recusados. Nenhum
+ * numero disto foi medido na placa real; o portao (abaixo) continua desligado por padrao independente da
+ * tabela. */
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>

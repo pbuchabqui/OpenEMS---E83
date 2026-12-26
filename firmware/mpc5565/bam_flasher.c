@@ -27,15 +27,28 @@
  * do DS para cada tamanho possivel de bloco M. */
 #define ERASE_TIMEOUT_TB(size) ((6000ull * TB_PER_MS) * (((uint64_t)(size) + 65535u) / 65536u))
 
-/* Tabela de blocos: ver bam_flasher.h sobre o que esta confirmado (so a GEOMETRIA de L4/L5, vinda do
- * nvm_layout.h/mpc5565_e83.ld) e o que e so inferencia do padrao documentado (L0-L3) ou totalmente
- * desconhecido (M0 em diante: onde fica o codigo de verdade, por isso ainda nao gravavel por aqui). */
+/* Tabela de blocos. Geometria de L0-L5 e M0/M1 (tamanho e endereco): cruzada com o driver de boot serial do
+ * RTEMS para a mesma familia de chip (MPC5553/5554/5566/5567, fonte aberta, nao o RM da GM) - bate exatamente
+ * com L4/L5 (64 KB cada, ja confirmados por este projeto via nvm_layout.h) e da os tamanhos que faltavam de
+ * L1-L3 e os dois blocos M. O bit de cada um (LLOCK para L0-L5, MLOCK para M0/M1 - mesmo par de registradores
+ * LMLR/SLMLR do flash_nvm.c, MLOCK e os 4 bits logo acima dos 16 do LLOCK) segue "bit da posicao = indice do
+ * bloco no array", do mesmo jeito que o RM ja confirma para L4/L5. A MPC5565 nao aparece nominalmente nessa
+ * fonte (so 5553/5554/5566/5567): a correspondencia exata de L4/L5 e o unico motivo para confiar no resto.
+ *
+ * Dali para frente (0x80000 em diante, a maior parte do espaco de codigo) fica um terceiro registrador,
+ * separado do LMLR/SLMLR: HLR (senha 0xB2B22222 na mesma fonte), com 12 blocos de 128 KB para a Flash de 2 MB
+ * (HB0-HB11, 0x80000-0x1FFFFF). Este arquivo ainda nao implementa HLR (endereco do registrador e do seletor
+ * de apagamento correspondente nao confirmados aqui) - por isso esses blocos continuam com bit desconhecido. */
 const struct e83_flash_block e83_flash_blocks[] = {
-    { 0x00000000u, 0x00004000u, 0u },                          /* L0: RCHW + vetor (mpc5565_e83.ld) */
-    { 0x00004000u, 0x0001C000u, E83_FLASH_BLOCK_UNKNOWN_BIT }, /* L1-L3: livres, bits nao confirmados */
-    { E83_NVM_BLOCK_A, E83_NVM_BLOCK_SIZE, 4u },                /* L4 = E83_NVM_LSEL_A (nvm_layout.h) */
-    { E83_NVM_BLOCK_B, E83_NVM_BLOCK_SIZE, 5u },                /* L5 = E83_NVM_LSEL_B (nvm_layout.h) */
-    { 0x00040000u, 2u * 1024u * 1024u - 0x00040000u, E83_FLASH_BLOCK_UNKNOWN_BIT }, /* M0+: codigo real, 1.1 */
+    { 0x00000000u, 0x00004000u, 0u },   /* L0: RCHW + vetor (mpc5565_e83.ld), 16 KB */
+    { 0x00004000u, 0x00004000u, 1u },   /* L1: livre, 16 KB */
+    { 0x00008000u, 0x0000C000u, 2u },   /* L2: livre, 48 KB */
+    { 0x00014000u, 0x0000C000u, 3u },   /* L3: livre, 48 KB */
+    { E83_NVM_BLOCK_A, E83_NVM_BLOCK_SIZE, 4u },   /* L4 = E83_NVM_LSEL_A (nvm_layout.h), 64 KB */
+    { E83_NVM_BLOCK_B, E83_NVM_BLOCK_SIZE, 5u },   /* L5 = E83_NVM_LSEL_B (nvm_layout.h), 64 KB */
+    { 0x00040000u, 0x00020000u, 16u },  /* M0: 128 KB, MLOCK bit 0 = bit 16 do registrador */
+    { 0x00060000u, 0x00020000u, 17u },  /* M1: 128 KB, MLOCK bit 1 = bit 17 do registrador */
+    { 0x00080000u, 2u * 1024u * 1024u - 0x00080000u, E83_FLASH_BLOCK_UNKNOWN_BIT }, /* HB0-HB11: precisa do HLR */
 };
 const uint32_t e83_flash_blocks_count = (uint32_t)(sizeof e83_flash_blocks / sizeof e83_flash_blocks[0]);
 

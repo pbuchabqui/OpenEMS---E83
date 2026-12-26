@@ -166,9 +166,13 @@ static void test_tabela_e_shadow(void)
     CHECK(e83_flasher_find_block(0x00000000u, 8u) != 0, "L0 nao achado");
     CHECK(e83_flasher_find_block(E83_NVM_BLOCK_A, 8u)->lock_bit == 4u, "L4 com bit errado");
     CHECK(e83_flasher_find_block(E83_NVM_BLOCK_B, 8u)->lock_bit == 5u, "L5 com bit errado");
-    CHECK(e83_flasher_find_block(0x00040000u, 8u) != 0 &&
-          e83_flasher_find_block(0x00040000u, 8u)->lock_bit == E83_FLASH_BLOCK_UNKNOWN_BIT,
-          "M0 deveria ter bit desconhecido");
+    CHECK(e83_flasher_find_block(0x00040000u, 8u) != 0 && e83_flasher_find_block(0x00040000u, 8u)->lock_bit == 16u,
+          "M0 com bit errado (deveria ser o MLOCK bit 0 = bit 16 do registrador)");
+    CHECK(e83_flasher_find_block(0x00060000u, 8u) != 0 && e83_flasher_find_block(0x00060000u, 8u)->lock_bit == 17u,
+          "M1 com bit errado (deveria ser o MLOCK bit 1 = bit 17 do registrador)");
+    CHECK(e83_flasher_find_block(0x00080000u, 8u) != 0 &&
+          e83_flasher_find_block(0x00080000u, 8u)->lock_bit == E83_FLASH_BLOCK_UNKNOWN_BIT,
+          "HB0 (precisa do HLR, nao implementado) deveria ter bit desconhecido");
     CHECK(e83_flasher_find_block(0x00040000u - 8u, 16u) == 0, "faixa cruzando L5/M0 nao deveria caber num bloco so");
     CHECK(e83_flasher_find_block(0x00200000u, 8u) == 0, "endereco fora da Flash achou bloco");
 
@@ -205,7 +209,7 @@ static void test_recusa_bloco_desconhecido_e_shadow(void)
     e83_flasher_init(1);
 #if E83_BAM_FLASH_WRITE_VERIFIED
     uint8_t dw[8] = { 0 };
-    CHECK(!e83_flasher_program(0x00040000u, dw, 8u), "M0 (bit desconhecido) deveria recusar mesmo com o portao ligado");
+    CHECK(!e83_flasher_program(0x00080000u, dw, 8u), "HB0 (precisa do HLR) deveria recusar mesmo com o portao ligado");
     CHECK(!e83_flasher_program(E83_SHADOW_ROW_BASE, dw, 8u), "shadow row deveria recusar mesmo com o portao ligado");
 #endif
 }
@@ -227,6 +231,18 @@ static void test_programa_l4(void)
     uint8_t big[64] = { 0 };
     CHECK(!e83_flasher_program(E83_NVM_BLOCK_A, big, sizeof big), "programa maior que a pagina deveria recusar");
     CHECK(!e83_flasher_program(E83_NVM_BLOCK_A + 1u, dw, 8u), "offset nao multiplo de 8 deveria recusar");
+}
+
+/* M0 usa o MLOCK (bit 16 do registrador), nao o LLOCK de L0-L5: confirma que o mecanismo generico (so troca o
+ * bit mascarado) funciona igual nos dois campos. */
+static void test_programa_m0(void)
+{
+    model_reset();
+    e83_flasher_init(1);
+    uint8_t dw[8];
+    for (int i = 0; i < 8; ++i) { dw[i] = (uint8_t)(0x20 + i); }
+    CHECK(e83_flasher_program(0x00040000u, dw, 8u), "programa em M0 deveria passar");
+    CHECK(memcmp(m.flash + 0x00040000u, dw, 8u) == 0, "conteudo gravado em M0 nao bate");
 }
 #endif
 
@@ -261,6 +277,7 @@ int main(void)
     test_recusa_bloco_desconhecido_e_shadow();
 #if E83_BAM_FLASH_WRITE_VERIFIED
     test_programa_l4();
+    test_programa_m0();
 #endif
 #if E83_BAM_FLASH_ERASE_VERIFIED && E83_BAM_FLASH_WRITE_VERIFIED
     test_apaga_l5();
