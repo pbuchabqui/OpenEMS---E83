@@ -11,6 +11,7 @@ Este repositório é público: o backup da GM, a senha, o VIN e dados de imobili
 | **Programa do PC que envia a imagem ao chip** pelo boot serial, conferindo o eco | etapa 3 |
 | **Imagem de bancada que lê a Flash inteira e o *shadow block*** e manda os bytes pela eSCI (nunca escreve) | etapa 2 |
 | **Programa do PC que grava em arquivo o que a leitura acima manda**, duas vezes, comparando o hash | etapa 2 |
+| **Mapa de bits de bloco (LLOCK/LSEL) para M0 em diante** (`mpc5565/bam_flasher.c`, onde o código de verdade mora): só L0, L4 e L5 têm bit confirmado/inferido; sem isso a gravação via BAM não alcança o código | etapa 2.2 |
 | **Serviço do watchdog externo (SBC).** Há só o gancho vazio `e83_sbc_service` (`mpc5565/bancada_main.c`): a placa pode reiniciar em ciclo (plano, 1.3) | etapa 3 |
 | **CAN e NVM na imagem de bancada**, e uma receita de firmware completo (o `link_openems.sh` usa cristal fixo de 8 MHz e não recebe os portões) | etapas 4 e 5 em diante |
 | **Pads de CRANK, CAM e SPARK.** `ECU_Hardware_Init` não os configura. `E83_PINOUT_CONFIRMADO` só cala um aviso, não configura pino | etapas 7 e 8 |
@@ -77,6 +78,15 @@ Resta ler só o que a própria GM expõe pelo serviço de diagnóstico CAN (UDS 
 ### Depois de qualquer um dos dois caminhos
 
 **Sem o hash batendo nas duas leituras completas (Flash + *shadow block*), parar aqui: nenhum apagamento.** Guardar os dois arquivos de dump (iguais) fora do git — este repositório é público (regra do topo deste documento).
+
+### 2.4 Gravação do firmware novo, pelo mesmo caminho B (sem JTAG)
+
+Só depois do backup confirmado (acima). O caminho B que já provou aceitar carga e execução (2.2) serve também para **gravar** a Flash de verdade, sem precisar do depurador: uma imagem separada (`mpc5565/bam_flasher.h/.c/_main.c`) roda na SRAM e recebe, pela mesma eSCI, um comando de cada vez — programar um trecho pequeno ou apagar um bloco inteiro — em vez de só reportar status. O lado do PC é `mpc5565/tools/bam_flash_sender.py`.
+
+- **Dois portões, nenhum ligado por padrão** (`E83_BAM_FLASH_WRITE_VERIFIED` e `E83_BAM_FLASH_ERASE_VERIFIED`, nunca o mesmo portão — regra do caminho B de leitura, 2.2): com os dois em 0 a imagem responde `F` a tudo, sem tocar em registrador. Ligar só depois de confirmar na placa, com **um programa pequeno** (não um apagamento) num bloco conhecido, que o bit de bloco está certo — mesma ordem do `flash_nvm.h` para L4/L5.
+- **Só alcança L0, L4 e L5 hoje, não o código de verdade.** O mecanismo (destravar, programar/apagar, travar de novo) é o mesmo do `flash_nvm.c`, generalizado por uma tabela de blocos (`e83_flash_blocks`). Só L4 e L5 têm o bit do registrador de bloqueio confirmado (vem do próprio `nvm_layout.h`); L0 segue o mesmo padrão documentado ali por extensão direta, sem medir na placa. Os blocos a partir de M0 (`mpc5565_e83.ld`), onde o código do firmware realmente fica, não têm bit nenhum levantado — a ferramenta recusa qualquer endereço ali até alguém completar a tabela com o capítulo de Flash do RM em mãos. Até lá, isto grava o mecanismo, não o firmware.
+- **Nunca o *shadow block*:** recusado na faixa de endereço, nos dois portões, independente da tabela de blocos.
+- Protocolo simples (`bam_flasher_main.c`): `'S'` pinga, `'P' endereço tamanho dado crc` programa até 32 B (uma página) e devolve o crc do que foi lido de volta, `'E' índice` apaga um bloco inteiro pelo índice da tabela. Cada etapa é conferida por hash; o `bam_flash_sender.py` reenvia até três vezes antes de desistir.
 
 ## 3. Imagem mínima, na SRAM
 

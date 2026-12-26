@@ -348,5 +348,37 @@ for p in 0 1; do
     echo "check: bancada (pads=$p): $n B na SRAM; $B/e83_bancada.bin"
 done
 
+# 10. Imagem de gravacao via BAM (bam_flasher.h/.c/_main.c). Teste de host nos tres portoes (0/0 e os dois
+#     combinados com 1) e a imagem em si (0/0, para confirmar que cabe e nao mexe em registrador, e 1/1, para
+#     confirmar que o caminho que de fato grava/apaga tambem cabe nos 16 KB do BAM).
+for combo in "0 0" "1 0" "1 1" "0 1"; do
+    set -- $combo; w=$1; e=$2
+    cc -std=c99 -Wall -Wextra -Werror -DE83_HOST_TEST -DE83_XTAL_HZ=$XTAL_CHECK \
+        -DE83_BAM_FLASH_WRITE_VERIFIED=$w -DE83_BAM_FLASH_ERASE_VERIFIED=$e -I. bam_flasher.c test_bam_flasher.c \
+        -o "$OUT/test_bam_flasher_${w}_${e}" && "$OUT/test_bam_flasher_${w}_${e}" \
+        || bad "test_bam_flasher com write=$w erase=$e"
+done
+for combo in "0 0" "1 1"; do
+    set -- $combo; w=$1; e=$2
+    B="$OUT/bam_flasher_${w}_${e}/bam_flasher"
+    if ! E83_XTAL_HZ=$XTAL_CHECK WRITE_VERIFIED=$w ERASE_VERIFIED=$e BUILD_DIR="$OUT/bam_flasher_${w}_${e}" \
+            ./build_bam_flasher.sh > "$OUT/bam_flasher_${w}_${e}.log" 2>&1; then
+        bad "build_bam_flasher.sh (write=$w erase=$e): $(grep -m3 -E 'error|assert' "$OUT/bam_flasher_${w}_${e}.log" | tr '\n' ' ')"
+        continue
+    fi
+    elf="$B/e83_bam_flasher.elf"
+    symb() { "$NM" "$elf" | awk -v s="$1" '$3 == s { print $1 }'; }
+    [ "$(symb _start)" = 40000000 ] || bad "bam_flasher (write=$w erase=$e): _start = $(symb _start), esperado 0x40000000"
+    out_ram=$("$OBJDUMP" -h "$elf" | awk '$2 ~ /^\./ { n = $2; a = $4; getline; if (/ALLOC/ && a !~ /^400[01]/) print n }')
+    [ -z "$out_ram" ] || bad "bam_flasher (write=$w erase=$e): secoes fora da SRAM: $out_ram"
+    n=$(stat -c %s "$B/e83_bam_flasher.bin")
+    [ $((n % 128)) -eq 0 ] && [ "$n" -le 16384 ] || bad "bam_flasher (write=$w erase=$e): .bin com $n bytes (multiplo de 128, ate 16384)"
+    bad_syms=$("$NM" "$elf" | awk '$3 ~ /^(fs_etpu|e83_etpu)/ { print $3 }')
+    [ -z "$bad_syms" ] || bad "bam_flasher (write=$w erase=$e): codigo que nao devia estar na imagem: $bad_syms"
+    [ -z "$("$NM" -u "$elf")" ] || bad "bam_flasher (write=$w erase=$e): simbolos indefinidos"
+    audit "$elf" "$OUT/mnem_bam_flasher_${w}_${e}.txt"
+    echo "check: bam_flasher (write=$w erase=$e): $n B na SRAM; $B/e83_bam_flasher.bin"
+done
+
 [ "$fail" = 0 ] && echo "check: OK (estatico; nao executado no chip)"
 exit $fail
