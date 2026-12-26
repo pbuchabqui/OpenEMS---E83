@@ -271,6 +271,15 @@ else
 fi
 "$HOSTCXX" -std=c++17 -Wall -Wextra -Werror -DE83_HOST_TEST -DE83_XTAL_HZ=$XTAL -I$PORT -I$MPC -I$OE/src \
     "$MPC/test_boot_can_stream.cpp" "$MPC/boot_can_stream.cpp" -o "$OUT/t_boot_can" && "$OUT/t_boot_can" || bad "teste de host do boot_can_stream"
+# Programa do PC contra o codigo do bootloader (sim_bootloader.cpp), com a imagem de verdade e com falhas no fio.
+for v in 1 0; do
+    f="-O2 -Wall -Wextra -Werror -DE83_HOST_TEST -DE83_XTAL_HZ=$XTAL -DE83_BAM_FLASH_WRITE_VERIFIED=$v -DE83_BAM_FLASH_ERASE_VERIFIED=$v -I$MPC"
+    "${HOSTCC:-gcc}" -std=c99 $f -c "$MPC/bam_flasher.c" -o "$OUT/sim_bf$v.o" \
+        && "$HOSTCXX" -std=c++17 $f -I$PORT -I$OE/src "$MPC/sim_bootloader.cpp" "$MPC/bootloader.cpp" "$MPC/boot_can_stream.cpp" \
+            "$OUT/sim_bf$v.o" -o "$OUT/sim_boot$v" || bad "sim_bootloader (portoes $v) nao compila"
+done
+timeout 180 python3 "$MPC/tools/test_boot_can_update.py" "$OUT/sim_boot1" "$OUT/sim_boot0" "$OUT/e83_openems_app.bin" \
+    || bad "programa do PC (boot_can_update.py) contra o bootloader"
 # Estagio 1, com os pads do CAN ligados e desligados: com 0 o compilador descarta o driver.
 for v in 1 0; do
     b="$OUT/boot$v"

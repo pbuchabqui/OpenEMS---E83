@@ -106,7 +106,12 @@ Um bootloader fixo em L0 (estágio 1) atualiza por CAN o OpenEMS, que fica de M0
 - **Não prende a ECU**: 30 s sem comando válido e com app válido, salta. As esperas de TX têm limite e o bus-off é recuperado.
 - **`CAN_PADS=1` no `build_bootloader.sh` é obrigatório para gravar em L0**, e só depois de confirmar o transceptor em CNTXA/CNRXA. Sem isso a imagem não ouve o CAN e nunca aceitaria uma atualização. Os portões de gravação e apagamento (2.4) valem aqui também.
 - **Tamanho**: 15.288 B de 16.384 (L0), com os três portões ligados.
-- **Ainda falta**: o programa do PC para o CAN; o carregador que manda a primeira imagem pelo BAM; e testar o ciclo completo na placa.
+- **Atualizar pelo PC** (Linux, adaptador com SocketCAN, só na bancada): ligar a interface com `sudo ip link set can0 up type can bitrate 500000 restart-ms 100`, rodar `mpc5565/tools/boot_can_update.py can0 e83_openems_app.bin` e desligar e ligar a ECU quando ele pedir. Ele confere o arquivo antes de tudo, apaga só os blocos da imagem, grava o cabeçalho por último e termina com o bootloader conferindo o CRC. Se parar no meio, a ECU fica esperando: rodar de novo. Testado no PC contra o código do bootloader, com quadros perdidos e corrompidos e queda no meio; **nunca com a placa nem com um adaptador CAN real**.
+- **Ainda falta**:
+  - gerar o app e o estágio 1 com o cristal medido (o `link_openems.sh` fixa 8 MHz);
+  - o carregador que manda a primeira imagem pelo BAM;
+  - confirmar no chip que regravar uma página com o mesmo dado é aceito (acontece quando só a resposta se perde);
+  - testar o ciclo completo na placa.
 
 ### 2.6 Terceiro caminho comercial: I/O Terminal (ECUTools)
 

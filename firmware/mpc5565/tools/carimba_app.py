@@ -13,17 +13,34 @@ END = 0x001FFFC0
 MAGIC = 0x45383341
 
 
-def stamp(data: bytes) -> bytes:
-    data += b"\xff" * (-len(data) % 8)
-    if len(data) <= 16 or len(data) > END - BASE:
+def _head(data: bytes) -> tuple[int, int]:
+    if len(data) <= 16 or len(data) > END - BASE or len(data) % 8:
         raise ValueError(f"tamanho invalido: {len(data)} B")
     magic, entry = struct.unpack(">II", data[:8])
     if magic != MAGIC:
         raise ValueError(f"magic 0x{magic:08x} no inicio: a imagem nao comeca em M0?")
     if entry % 4 or not BASE + 16 <= entry < BASE + len(data):
         raise ValueError(f"entry 0x{entry:08x} fora da imagem")
-    head = struct.pack(">III", magic, entry, len(data))
-    return head + struct.pack(">I", zlib.crc32(data[16:], zlib.crc32(head))) + data[16:]
+    return magic, entry
+
+
+def _crc(data: bytes) -> int:
+    return zlib.crc32(data[16:], zlib.crc32(data[:12]))
+
+
+def stamp(data: bytes) -> bytes:
+    data += b"\xff" * (-len(data) % 8)
+    data = struct.pack(">III", *_head(data), len(data)) + data[12:]
+    return data[:12] + struct.pack(">I", _crc(data)) + data[16:]
+
+
+def check(data: bytes) -> int:
+    """Confere uma imagem ja carimbada, como o estagio 1 fara; devolve o entry."""
+    _, entry = _head(data)
+    length, crc = struct.unpack(">II", data[8:16])
+    if length != len(data) or crc != _crc(data):
+        raise ValueError("tamanho ou crc do cabecalho nao confere: imagem truncada, corrompida ou sem carimbo")
+    return entry
 
 
 def main() -> int:
