@@ -8,7 +8,7 @@ ENTRY(_start)
      L1-L3 0x0000_4000..0x0001_FFFF  part. 1  livres
      L4  0x0002_0000 64 KB  part. 2  NVM, bloco A  } 100 mil ciclos (DS Tabela 15); a particao 2 nao tem codigo,
      L5  0x0003_0000 64 KB  part. 2  NVM, bloco B  } entao gravar/apagar nela nao trava a busca (RWW, RM 13.4.2.2)
-     M0.. 0x0004_0000..0x001F_FFFF   part. 3-9  codigo, vetores, constantes */
+     M0.. 0x0004_0000..0x001F_FFFF   part. 3-9  4 B: ponteiro p/ _start (bootloader); resto: codigo, vetores, constantes */
 MEMORY
 {
     BOOT  (rx)  : ORIGIN = 0x00000000, LENGTH = 16K
@@ -31,7 +31,13 @@ SECTIONS
     /* RCHW no inicio do bloco 0 (RM Tabela 4-9); o vetor de reset e a palavra seguinte (Tabela 4-4). */
     .rchw 0x00000000 : { KEEP(*(.rchw)) } > BOOT
 
-    . = ORIGIN(FLASH);
+    /* Ponteiro para o _start real, no primeiro endereco de M0 (fixo, igual para qualquer build deste app):
+       o bootloader de 2 estagios (boot_proto.h) le so este endereco para saltar, sem depender do tamanho dos
+       vetores/.text mudar de build para build. Mesma ideia do RCHW, um nivel acima. Sem bootloader (gravacao
+       direta via BAM/JTAG), este valor fica ali sem uso - nao atrapalha o boot normal. */
+    .stage2hdr 0x00040000 : { LONG(_start) } > FLASH
+
+    . = ORIGIN(FLASH) + 4;
     .vectors ALIGN(4096) : { KEEP(*(.vectors)) } > FLASH
 
     .text ALIGN(16) :
@@ -103,6 +109,7 @@ SECTIONS
        mesma particao travaria a CPU. */
     ASSERT(ADDR(.vectors) >= 0x00040000 && ADDR(.text) >= 0x00040000, "codigo abaixo do M0 (particoes da NVM)")
     ASSERT(SIZEOF(.rchw) <= 16, ".rchw maior que o RCHW + vetor de reset")
+    ASSERT(ADDR(.stage2hdr) == 0x00040000 && SIZEOF(.stage2hdr) == 4, "ponteiro do estagio 2 fora do inicio de M0")
     /* .PPC.EMB.apuinfo: nota do GCC/as sobre APUs usadas (isel etc.); metadado, nao vai para a Flash. */
     /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) *(.gnu*) *(.PPC.EMB.apuinfo) }
 }

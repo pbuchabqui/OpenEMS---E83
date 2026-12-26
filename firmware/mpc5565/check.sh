@@ -45,11 +45,12 @@ EOF
 "$CC" $ARCH -Wa,-mregnames -x assembler-with-cpp -I. -DE83_TRAP_HANG -c crt0.S -o "$OUT/crt0_hang.o" \
     || { echo "check: FALHA ao montar com -DE83_TRAP_HANG"; exit 1; }
 "$CC" $ARCH -Wall -Wextra -Werror -c "$OUT/main_test.c" -o "$OUT/main_test.o" || exit 1
+"$CC" $ARCH -Wall -Wextra -Werror -I. -c boot_entry.c -o "$OUT/boot_entry.o" || exit 1
 # --orphan-handling=error: qualquer secao que o script nao posicione (.got, .got2, .dynamic de um GCC com PIE
 # por padrao, por exemplo) reprova o link.
 "$CC" $ARCH -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none -Wl,--orphan-handling=error \
     -T mpc5565_e83.ld -Wl,--no-undefined -Wl,-Map,"$OUT/e83.map" \
-    "$OUT/crt0.o" "$OUT/main_test.o" -o "$OUT/e83.elf" || { echo "check: FALHA no link"; exit 1; }
+    "$OUT/crt0.o" "$OUT/main_test.o" "$OUT/boot_entry.o" -o "$OUT/e83.elf" || { echo "check: FALHA no link"; exit 1; }
 
 sym() { "$NM" "$OUT/e83.elf" | awk -v s="$1" '$3 == s { print $1 }'; }
 
@@ -246,7 +247,7 @@ objs="$OUT/crt0.o"
 "$CC" $ARCH -std=c99 -Wall -Wextra -Werror -fno-builtin -fno-tree-loop-distribute-patterns -c rt.c -o "$E/rt.o" \
     || bad "rt.c nao compila"
 objs="$objs $E/rt.o"
-for n in clock flash_biu intc timebase watchdog sysinfo flash_nvm uart; do
+for n in clock flash_biu intc timebase watchdog sysinfo flash_nvm uart boot_entry; do
     "$CC" $ARCH -std=c99 -Wall -Wextra -Werror -I. -DE83_XTAL_HZ=$XTAL_CHECK -c $n.c -o "$E/$n.o" || bad "$n.c nao compila"
     objs="$objs $E/$n.o"
 done

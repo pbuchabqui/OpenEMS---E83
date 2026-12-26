@@ -93,7 +93,7 @@ echo "link-openems: OpenEMS $COMMIT: $n fontes de engine/drv/app compilados (bac
 # E83: crt0, runtime, HAL e eTPU (mesmos fontes do check.sh).
 "$CC" $ARCH -Wa,-mregnames -x assembler-with-cpp -I"$MPC" -c "$MPC/crt0.S" -o "$OUT/obj/crt0.o" || bad "crt0.S"
 "$CC" $ARCH -std=c99 -Wall -Wextra -Werror -fno-builtin -fno-tree-loop-distribute-patterns -c "$MPC/rt.c" -o "$OUT/obj/rt.o" || bad "rt.c"
-for n in clock flash_biu intc timebase watchdog sysinfo flash_nvm; do "$CC" $CFL -c "$MPC/$n.c" -o "$OUT/obj/$n.o" || bad "$n.c"; done
+for n in clock flash_biu intc timebase watchdog sysinfo flash_nvm boot_entry; do "$CC" $CFL -c "$MPC/$n.c" -o "$OUT/obj/$n.o" || bad "$n.c"; done
 E="$OUT/etpu"; mkdir -p "$E"
 cp ../etpu/lib/*.c ../etpu/lib/*.h ../etpu/e83/etpu_init.c ../etpu/e83/*.h "$E/"
 for n in etpu_util etpu_crank etpu_cam etpu_fuel etpu_spark etpu_knock etpu_init; do
@@ -236,7 +236,7 @@ grep -qi 'stm32h562' "$MAIN" && bad "main_e83.cpp menciona stm32h562"
 "$CC" $ARCH -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none -Wl,--orphan-handling=error \
     -T "$MPC/mpc5565_e83.ld" -Wl,--no-undefined -Wl,-Map,"$OUT/e83_openems.map" \
     "$OUT/obj/crt0.o" "$OUT/obj/rt.o" "$OUT/obj/clock.o" "$OUT/obj/flash_biu.o" "$OUT/obj/intc.o" "$OUT/obj/timebase.o" \
-    "$OUT/obj/watchdog.o" "$OUT/obj/sysinfo.o" "$OUT/obj/flash_nvm.o" "$OUT/obj/nvm_log.o" "$OUT/obj/nvm_e83.o" "$OUT/obj/can_e83.o" "$OUT/obj/uart.o" "$OUT/obj/uart_e83.o" "$OUT/obj/adc_e83.o" \
+    "$OUT/obj/watchdog.o" "$OUT/obj/sysinfo.o" "$OUT/obj/flash_nvm.o" "$OUT/obj/boot_entry.o" "$OUT/obj/nvm_log.o" "$OUT/obj/nvm_e83.o" "$OUT/obj/can_e83.o" "$OUT/obj/uart.o" "$OUT/obj/uart_e83.o" "$OUT/obj/adc_e83.o" \
     "$E"/etpu_*.o "$OUT/obj/main.o" "$OUT/obj/etpu_port.o" "$OUT/obj/hal_inert.o" $objs -lgcc -o "$OUT/e83_openems.elf" 2> "$OUT/link.err" \
     || { bad "link: $(grep -m5 -E 'error|undefined|ASSERT|orphan|overflow' "$OUT/link.err" | tr '\n' ' ')"; exit 1; }
 
