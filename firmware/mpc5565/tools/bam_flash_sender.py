@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Lado do PC do protocolo da imagem bam_flasher (ver bam_flasher_main.c). NAO EXECUTADO: sem placa ainda.
 
-Fala com a imagem ja carregada e rodando na SRAM pelo boot serial (o carregador que manda essa imagem em si
-para o BAM ainda nao existe - etapa 3 do roteiro, docs/bancada.md). Depende de pyserial (`pip install pyserial`).
+Fala com a imagem ja carregada e rodando na SRAM pelo boot serial por bam_load.py, imagem gerada com
+UART_PADS=1; docs/bancada.md). Depende de pyserial (`pip install pyserial`).
 
 Uso:
     python3 bam_flash_sender.py ping /dev/ttyUSB0

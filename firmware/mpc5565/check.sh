@@ -361,7 +361,7 @@ done
 for combo in "0 0" "1 1"; do
     set -- $combo; w=$1; e=$2
     B="$OUT/bam_flasher_${w}_${e}/bam_flasher"
-    if ! E83_XTAL_HZ=$XTAL_CHECK WRITE_VERIFIED=$w ERASE_VERIFIED=$e BUILD_DIR="$OUT/bam_flasher_${w}_${e}" \
+    if ! E83_XTAL_HZ=$XTAL_CHECK UART_PADS=$w WRITE_VERIFIED=$w ERASE_VERIFIED=$e BUILD_DIR="$OUT/bam_flasher_${w}_${e}" \
             ./build_bam_flasher.sh > "$OUT/bam_flasher_${w}_${e}.log" 2>&1; then
         bad "build_bam_flasher.sh (write=$w erase=$e): $(grep -m3 -E 'error|assert' "$OUT/bam_flasher_${w}_${e}.log" | tr '\n' ' ')"
         continue
@@ -376,9 +376,17 @@ for combo in "0 0" "1 1"; do
     bad_syms=$("$NM" "$elf" | awk '$3 ~ /^(fs_etpu|e83_etpu)/ { print $3 }')
     [ -z "$bad_syms" ] || bad "bam_flasher (write=$w erase=$e): codigo que nao devia estar na imagem: $bad_syms"
     [ -z "$("$NM" -u "$elf")" ] || bad "bam_flasher (write=$w erase=$e): simbolos indefinidos"
+    # Com UART_PADS=1 o e83_uart_init tem de tocar o eSCI A (0xFFFB0000); sem isso a imagem nao recebe comando.
+    esci=$("$OBJDUMP" -d -M raw --no-show-raw-insn "$elf" | awk '/<e83_uart_init>:/ { p = 1; next } p && /^$/ { exit } p' \
+        | grep -cE 'addis +r[0-9]+,0,-5$')
+    [ "$((esci > 0))" = "$w" ] || bad "bam_flasher (UART_PADS=$w): e83_uart_init com $esci referencias ao eSCI A"
     audit "$elf" "$OUT/mnem_bam_flasher_${w}_${e}.txt"
     echo "check: bam_flasher (write=$w erase=$e): $n B na SRAM; $B/e83_bam_flasher.bin"
 done
+
+# 11. Carregador do BAM no PC (tools/bam_load.py), contra o simulador, com as imagens reais.
+python3 tools/test_bam_load.py "$OUT/bancada_1/bancada/e83_bancada.bin" "$OUT/bam_flasher_1_1/bam_flasher/e83_bam_flasher.bin" \
+    || bad "test_bam_load"
 
 # Recusas do ../build_e83.sh (imagens de gravar), cada uma pelo motivo certo e antes de compilar. O ultimo campo e o
 # trecho esperado da mensagem; os cristais validos param so na falta do OPENEMS_DIR.

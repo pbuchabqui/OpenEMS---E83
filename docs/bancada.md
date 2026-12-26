@@ -8,7 +8,6 @@ Este repositório é público: o backup da GM, a senha, o VIN e dados de imobili
 
 | Falta | Trava |
 |---|---|
-| **Programa do PC que envia a imagem ao chip** pelo boot serial, conferindo o eco | etapa 3 |
 | **Imagem de bancada que lê a Flash inteira e o *shadow block*** e manda os bytes pela eSCI (nunca escreve) | etapa 2 |
 | **Programa do PC que grava em arquivo o que a leitura acima manda**, duas vezes, comparando o hash | etapa 2 |
 | **Medir na placa real a tabela de blocos do `bam_flasher.c`** (L0-L5, M0/M1 e agora também HB0-HB11, cobrindo a Flash de 2 MB inteira): todo o mapa e os três registradores de bloqueio (LMLR/SLMLR e o HLR, achado por offset) vêm de cruzar com uma fonte aberta de terceiros, nunca medidos num chip de verdade | etapa 2.2 |
@@ -70,10 +69,14 @@ Passa (caminho A) se as duas leituras forem idênticas. **Sem isso, não seguir 
 
 A meia-palavra baixa da censura (`0x00FF_FDE2`) é **independente** da alta: controla só o boot serial (`BOOTCFG` = boot serial), não o boot interno testado no caminho A. Por isso vale tentar mesmo com o caminho A bloqueado — mas só dá para saber o resultado testando.
 
-1. Preparar o boot serial exatamente como na etapa 3 (`RSTCFG` baixo, `BOOTCFG` e `PLLCFG` nos pinos corretos, SBC inibido por fora). Carregar a imagem mínima de bancada (etapa 3) — ela já prova, sozinha, se o BAM aceita carga e execução nesse módulo, sem tocar na Flash.
-2. **Se a imagem de bancada carregar e rodar normalmente** (passa como na etapa 3): o boot serial não está travado por senha (`0x00FF_FDE2 = 0x55AA`, estado *Serial–Flash password* com senha vazia, ou o módulo nem chega a pedir senha para rodar código da RAM). Isso ainda não confirma que o código rodando pode *ler* a Flash — só que o BAM aceitou a carga.
-3. Para o dump em si falta uma segunda imagem (ou uma variação da mesma, atrás de um portão próprio, nunca o mesmo portão de apagamento): em vez de só reportar status pela eSCI, ela lê a Flash inteira e o *shadow block* e manda os bytes pela eSCI; do lado do PC, o mesmo programa que falta na tabela abaixo (que hoje só manda a imagem e confere o eco) grava o que chega num arquivo. Rodar a leitura **duas vezes**, comparando o hash.
-4. **Se o BAM recusar a carga, pedir confirmação que não temos como responder, ou a Flash lida vier sempre `0xFF`:** a Flash está desabilitada para esse caminho (estado *Serial–Public password*, `0x00FF_FDE2 ≠ 0x55AA`) ou o boot serial exige a senha de 64 bits gravada no *shadow row* pela GM — senha que não temos e **não há como adivinhar ou forçar** (2⁶⁴ combinações pela serial é inviável na prática, e não é o objetivo tentar quebrar isso). Os dois caminhos terminam aqui.
+1. Preparar o boot serial como na etapa 3 e carregar a imagem mínima de bancada com o `tools/bam_load.py`. Ela já prova, sozinha, se o BAM aceita carga e execução nesse módulo, sem tocar na Flash.
+2. **Se carregar e rodar,** a senha pública do RM foi aceita, o que cabe em dois casos com consequências opostas (RM, Tabela 15-3):
+   - `0x00FF_FDE2 = 0x55AA`: o chip comparou com a senha gravada na Flash, e a GM deixou a de fábrica. **Flash habilitada**: dá para fazer o backup.
+   - `0x00FF_FDE2 ≠ 0x55AA`: o chip comparou com a senha pública. **Flash desabilitada**: a carga funciona, mas o backup por este caminho não.
+
+   O bit `DISNEX` do `SIU_CCR` separa os dois (ligado no primeiro caso); a imagem de leitura terá de conferi-lo antes de tocar na Flash.
+3. Para o dump em si falta uma segunda imagem (ou uma variação da mesma, atrás de um portão próprio, nunca o mesmo portão de apagamento): em vez de só reportar status pela eSCI, ela lê a Flash inteira e o *shadow block* e manda os bytes pela eSCI; do lado do PC, outro programa (que também falta) grava o que chega num arquivo. Rodar a leitura **duas vezes**, comparando o hash.
+4. **Se o `bam_load.py` disser que a senha foi recusada** (o chip ecoa a senha e se cala), `0x00FF_FDE2` é `0x55AA` e a GM gravou uma senha própria de 64 bits, que não temos e **não há como adivinhar**. Este caminho termina aqui; o mesmo vale para o backup se a Flash estiver desabilitada.
 
 Passa (caminho B) se as duas leituras pela eSCI forem idênticas. Mesma ressalva do caminho A: prova a leitura, não a restauração.
 
@@ -87,7 +90,7 @@ Resta ler só o que a própria GM expõe pelo serviço de diagnóstico CAN (UDS 
 
 ### 2.4 Gravação do firmware novo, pelo mesmo caminho B (sem JTAG)
 
-Só depois do backup confirmado (acima). O caminho B que já provou aceitar carga e execução (2.2) serve também para **gravar** a Flash de verdade, sem precisar do depurador: uma imagem separada (`mpc5565/bam_flasher.h/.c/_main.c`) roda na SRAM e recebe, pela mesma eSCI, um comando de cada vez — programar um trecho pequeno ou apagar um bloco inteiro — em vez de só reportar status. O lado do PC é `mpc5565/tools/bam_flash_sender.py`.
+Só depois do backup confirmado (acima). O caminho B que já provou aceitar carga e execução (2.2) serve também para **gravar** a Flash de verdade, sem precisar do depurador: uma imagem separada (`mpc5565/bam_flasher.h/.c/_main.c`) roda na SRAM e recebe, pela eSCI (gerar com `UART_PADS=1`, senão ela fica muda), um comando de cada vez — programar um trecho pequeno ou apagar um bloco inteiro — em vez de só reportar status. O lado do PC é `mpc5565/tools/bam_flash_sender.py`.
 
 - **Dois portões, nenhum ligado por padrão** (`E83_BAM_FLASH_WRITE_VERIFIED` e `E83_BAM_FLASH_ERASE_VERIFIED`, nunca o mesmo portão — regra do caminho B de leitura, 2.2): com os dois em 0 a imagem responde `F` a tudo, sem tocar em registrador. Ligar só depois de confirmar na placa, com **um programa pequeno** (não um apagamento) num bloco conhecido, que o bit de bloco está certo — mesma ordem do `flash_nvm.h` para L4/L5.
 - **Alcança a Flash de 2 MB inteira na tabela (L0-L5, M0/M1 e HB0-HB11), mas nada disso foi medido na placa real.** O mecanismo (destravar, programar/apagar, travar de novo) é o mesmo do `flash_nvm.c`, generalizado por uma tabela de blocos (`e83_flash_blocks`). L4 e L5 têm o bit do registrador de bloqueio confirmado pelo próprio `nvm_layout.h`; todo o resto (L0-L3, M0/M1, HB0-HB11) vem de cruzar essa geometria já confirmada com um driver de código aberto de terceiros para a mesma família de chip (MPC5553/5554/5566/5567 — a E83 usa a variante MPC5565, que não aparece nominalmente nessa fonte) — bateu exatamente com L4/L5, o que dá confiança, mas não é garantia. L0-L5 e M0/M1 (até `0x0007_FFFF`) usam o par LMLR+SLMLR, os dois registradores redundantes que o `flash_nvm.c` já usa (só destrava se os dois concordarem); HB0-HB11 (`0x0008_0000` em diante, onde fica a maior parte do código de verdade) usam um **terceiro registrador**, o HLR — achado por offset (`0x08`, entre o LMLR e o SLMLR) cruzando a mesma fonte, com senha própria (`0xB2B22222`) e **sem par-sombra**: só ele decide, diferente do par de baixo.
@@ -115,7 +118,6 @@ Um bootloader fixo em L0 (estágio 1) atualiza por CAN o OpenEMS, que fica de M0
 - **Tamanho**: 15.288 B de 16.384 (L0), com os três portões ligados.
 - **Atualizar pelo PC** (Linux, adaptador com SocketCAN, só na bancada): ligar a interface com `sudo ip link set can0 up type can bitrate 500000 restart-ms 100`, rodar `mpc5565/tools/boot_can_update.py can0 e83_app_<cristal>hz.bin` e desligar e ligar a ECU quando ele pedir. Ele confere o arquivo antes de tudo, apaga só os blocos da imagem, grava o cabeçalho por último e termina com o bootloader conferindo o CRC. Se parar no meio, a ECU fica esperando: rodar de novo. Testado no PC contra o código do bootloader, com quadros perdidos e corrompidos e queda no meio; **nunca com a placa nem com um adaptador CAN real**.
 - **Ainda falta**:
-  - o carregador que manda a primeira imagem pelo BAM;
   - confirmar no chip que regravar uma página com o mesmo dado é aceito (acontece quando só a resposta se perde);
   - testar o ciclo completo na placa.
 
@@ -136,6 +138,26 @@ Antes de carregar:
 
 - **Boot serial.** Com o firmware da GM intacto, depende de pinos da placa: `RSTCFG` **em nível baixo** (sem isso o chip ignora `BOOTCFG` e parte da Flash), `BOOTCFG[0:1]` = 0 e 1, e `PLLCFG` indicando referência a cristal (com `RSTCFG` baixo eles passam a valer; errados, mudam o clock e a taxa do BAM). Onde ligar na placa: **a definir**; ver e488. A senha depende da censura encontrada na etapa 2 (RM, capítulo do BAM; plano, 1.1). Ver erratas e224 (a imagem é BookE, VLE = 0), e1722 e, para carga por CAN, e2279.
   - **Dúvida em aberto, não confirmada por nós:** uma página de referência de ECUs de um projeto terceiro de chip-tuning (que já acertou, de forma independente, o mapa de memória da E83 — Flash 2 MB, endereço do módulo de Flash, *shadow row* — tudo batendo com o que este repositório já tinha confirmado sozinho) lista, para várias ECUs da GM, se o BAM funciona como interface de programação. Para a E83 especificamente, marca JTAG como disponível e **BAM como não disponível** — diferente de outras ECUs com chip da mesma família (MPC5566) que aparecem com BAM disponível. A página não explica o motivo nem mostra teste ao vivo, e não é garantia: fica registrado aqui só como um motivo a mais para não contar com o caminho serial antes de testar na placa real, e para testar JTAG primeiro, se/quando o módulo for aberto.
+- **Pinos a forçar na partida.** Pelos resistores internos do chip (RM, tabela de sinais), em repouso `RSTCFG` e `PLLCFG[0:1]` ficam altos e `BOOTCFG[0:1]` baixos. Para boot serial com cristal bastam três: **`RSTCFG` = 0, `BOOTCFG[1]` = 1 e `PLLCFG[1]` = 0**. Os resistores da placa podem mudar isso: medir os cinco. São os mesmos três pinos da pista de terceiros citada na etapa 2.
+- **Interface: CAN ou serial.** O BAM escuta as duas e fica com a primeira que falar.
+
+  | | CAN A (`CNTXA`/`CNRXA`) | Serial (`TXDA`/`RXDA`) |
+  |---|---|---|
+  | Adaptador | USB-CAN com SocketCAN nativo e taxa livre (`gs_usb`/candleLight) | USB-serial TTL com nível selecionável de 3,3 e 5 V |
+  | Não serve | ELM327; firmware `slcan` (as taxas padrão não incluem 200 e 400 kbit/s) | RS-232; adaptador só de 3,3 V se a placa usar 5 V |
+  | Onde ligar | CANH/CANL, se o transceptor da placa for o da CAN A (**a confirmar**) | nos dois sinais, na placa |
+  | Taxa com 8 / 10 / 16 / 20 MHz | 200 / 250 / 400 / 500 kbit/s | 9600 / 12000 / 19200 / 24000 baud |
+
+  - **Tensão da serial:** `TXDA`, `RXDA` e os pinos de boot são alimentados por `VDDEH6`, que o RM admite de 3,3 a 5 V. **Medir antes de ligar** e escolher o nível do adaptador igual.
+  - **CAN:** o transceptor pode estar em repouso (controlado pelo SBC), e a e2279 pede `RXDA` em nível alto. O barramento precisa de terminação.
+  - As duas exigem abrir o módulo, por causa dos pinos de boot.
+  - **Hoje o CAN só carrega:** as imagens de bancada e de gravação respondem apenas pela serial.
+- **Carga** (`mpc5565/tools/bam_load.py`, testado só contra um simulador):
+  ```
+  tools/bam_load.py serial /dev/ttyUSB0 <cristal em Hz> e83_bancada.bin --monitor
+  tools/bam_load.py can can0 <cristal em Hz> e83_bancada.bin
+  ```
+  O eco completo não prova que a imagem executou, e RX ligado em TX também o produz: a prova é o relatório da imagem.
 - **SBC.** Durante a carga **ninguém o atende**, e o gancho no firmware não resolve isso. Se ele reiniciar a placa em dezenas de milissegundos, a carga nunca termina: é preciso inibi-lo por fora, de um modo **a definir** quando o CI for identificado.
 - **Watchdog do núcleo.** O BAM já o liga e só o renova depois da senha. Por isso a imagem é pequena (teto de 16 KB); um envio lento demais reinicia o chip no meio.
 

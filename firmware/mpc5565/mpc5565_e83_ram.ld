@@ -12,7 +12,8 @@ _stack_size = 8K;
 _stack_top = ORIGIN(RAM) + LENGTH(RAM);
 
 /* Teto da imagem carregada. O BAM liga o watchdog e so o renova depois da senha; com o host esperando o eco de cada
-   byte, o prazo comporta cerca de 32 KB, qualquer que seja o cristal. Metade disso, por folga. Tambem fica longe do
+   byte, o prazo comporta cerca de 32 KB, qualquer que seja o cristal, sem contar o atraso do
+   adaptador USB (o tools/bam_load.py mede e recusa se nao couber). Metade disso, por folga. Tambem fica longe do
    limite de fim de SRAM da errata e1722. */
 _load_max = 16K;
 
