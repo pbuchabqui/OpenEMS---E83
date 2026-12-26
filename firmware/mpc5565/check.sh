@@ -380,5 +380,21 @@ for combo in "0 0" "1 1"; do
     echo "check: bam_flasher (write=$w erase=$e): $n B na SRAM; $B/e83_bam_flasher.bin"
 done
 
+# Recusas do ../build_e83.sh (imagens de gravar), cada uma pelo motivo certo e antes de compilar. O ultimo campo e o
+# trecho esperado da mensagem; os cristais validos param so na falta do OPENEMS_DIR.
+recusa() {
+    local want=$1 msg; shift
+    msg=$(env -u OPENEMS_DIR -u E83_XTAL_HZ -u CAN_PADS -u UART_PADS -u WRITE_VERIFIED -u ERASE_VERIFIED "$@" ../build_e83.sh 2>&1) \
+        && bad "build_e83.sh aceitou: $*"
+    case "$msg" in *"$want"*) ;; *) bad "build_e83.sh ($*): esperava '$want', veio: $msg" ;; esac
+}
+P="CAN_PADS=1 WRITE_VERIFIED=1 ERASE_VERIFIED=1"
+recusa "defina E83_XTAL_HZ" $P
+for x in 8MHz 8.0 0 -8000000 "8000000 "; do recusa "so digitos" $P E83_XTAL_HZ="$x"; done
+for x in 7999850 4000000 12000000 40000000; do recusa "recusado pelo clock.h" $P E83_XTAL_HZ=$x; done
+recusa "use 0 ou 1" $P E83_XTAL_HZ=16000000 UART_PADS=sim
+for g in CAN_PADS WRITE_VERIFIED ERASE_VERIFIED; do recusa "passar =1: $g." $P E83_XTAL_HZ=16000000 $g=0; done
+for x in 8000000 10000000 16000000 20000000; do recusa "defina OPENEMS_DIR" $P E83_XTAL_HZ=$x; done
+
 [ "$fail" = 0 ] && echo "check: OK (estatico; nao executado no chip)"
 exit $fail

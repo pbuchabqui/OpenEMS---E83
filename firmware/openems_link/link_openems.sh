@@ -1,5 +1,6 @@
 #!/bin/bash
-# Teste de LINK da logica de motor do OpenEMS na E83 (MPC5565). NAO gera firmware executavel.
+# Link e verificacao do OpenEMS na E83 (MPC5565). Para gerar as imagens de gravar, use firmware/build_e83.sh, que chama
+# este script com o cristal medido.
 #
 # Compila os fontes de engine/drv/app do OpenEMS (os mesmos 40 da passada 1 do tools/mpc5674_check.sh do OpenEMS:
 # ENGINE_SRC + DRV_SRC + APP_SRC do Makefile, menos o backend TIM5 ecu_sched.cpp e ckp.cpp) com as flags da E83 e
@@ -13,6 +14,8 @@
 # A suite do OpenEMS e os testes de host do port rodam no x86 e de novo em big-endian no qemu-ppc (test_be_e83.sh).
 #
 # Uso:  OPENEMS_DIR=/caminho/do/OpenEMS firmware/openems_link/link_openems.sh
+#       (E83_XTAL_HZ=<Hz> e CAN_PADS=1/UART_PADS=1 valem para o app; sem E83_XTAL_HZ supoe 8 MHz e a imagem sai com
+#       nome de verificacao, para nao ser gravada. ADC, bicos e apagamento da NVM ficam desligados: docs/bancada.md)
 #       (OPENEMS_COMMIT=<hash> troca o commit fixo; BUILD_DIR troca a pasta de saida, padrao /tmp/e83-build)
 # Sem OPENEMS_DIR, FALHA: um verde sem verificar nada nao vale. O check.sh da E83 nao depende deste script.
 set -u
@@ -75,7 +78,7 @@ srcs=$(echo "$all" | grep -v -x -e src/engine/ecu_sched.cpp -e src/drv/ckp.cpp)
 ARCH="-mcpu=8548 -msoft-float -msdata=none -ffreestanding -fno-pic -O2 -g0"
 CXXFL="$ARCH -std=c++17 -Wall -Wextra -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit \
 -ffunction-sections -fdata-sections -I$OE/src -DNDEBUG -DEMS_BOARD_VGT6 -DEMS_TUNING_CAN=1"
-XTAL=8000000   # so para compilar: o cristal da E83 ainda nao foi medido (clock.h)
+XTAL=${E83_XTAL_HZ:-8000000}
 CFL="$ARCH -std=c99 -Wall -Wextra -Werror -I$MPC -DE83_XTAL_HZ=$XTAL"
 
 objs=""
@@ -157,7 +160,7 @@ if command -v "$HOSTCXX" > /dev/null; then
             && "$OUT/t_can$v" | tail -1 && [ "${PIPESTATUS[0]}" = 0 ] || bad "teste de host do CAN (portao $v)"
     done
 fi
-"$CXX" $CXXFL -Werror -I$PORT -I$MPC -DE83_XTAL_HZ=$XTAL -c "$PORT/can_e83.cpp" -o "$OUT/obj/can_e83.o" 2> "$OUT/obj/can_e83.err" \
+"$CXX" $CXXFL -Werror -I$PORT -I$MPC -DE83_XTAL_HZ=$XTAL -DE83_CAN_PADS_VERIFIED=${CAN_PADS:-0} -c "$PORT/can_e83.cpp" -o "$OUT/obj/can_e83.o" 2> "$OUT/obj/can_e83.err" \
     || bad "can_e83.cpp nao compila para o alvo: $(grep -m3 error "$OUT/obj/can_e83.err" | tr '\n' ' ')"
 # Com o portao desligado o compilador descarta o caminho do hardware: compila e audita tambem com ele ligado.
 "$CXX" $CXXFL -Werror -I$PORT -I$MPC -DE83_XTAL_HZ=$XTAL -DE83_CAN_PADS_VERIFIED=1 -c "$PORT/can_e83.cpp" \
@@ -205,7 +208,7 @@ if command -v "$HOSTCXX" > /dev/null; then
 fi
 # Os testes de host do port acima, de novo como PowerPC big-endian.
 CC_PPC="$CC" CXX_PPC="$CXX" bash "$HERE/test_be_e83.sh" "$OE" "$OUT/be-e83" || bad "testes do port em big-endian"
-"$CC" $CFL -c "$MPC/uart.c" -o "$OUT/obj/uart.o" || bad "uart.c nao compila para o alvo"
+"$CC" $CFL -DE83_UART_PADS_VERIFIED=${UART_PADS:-0} -c "$MPC/uart.c" -o "$OUT/obj/uart.o" || bad "uart.c nao compila para o alvo"
 "$CXX" $CXXFL -Werror -I$PORT -I$MPC -c "$PORT/uart_e83.cpp" -o "$OUT/obj/uart_e83.o" || bad "uart_e83.cpp nao compila"
 # Com o portao desligado o compilador descarta o caminho do hardware: compila e audita tambem com ele ligado.
 "$CC" $CFL -DE83_UART_PADS_VERIFIED=1 -c "$MPC/uart.c" -o "$OUT/obj/uart_on.o" || bad "uart.c (pads ligados) nao compila"
@@ -260,12 +263,13 @@ for s in $("$OBJDUMP" -d -M raw --no-show-raw-insn "$OUT/e83_openems.elf" \
     case " $ok_spr " in *" $s "*) ;; *) bad "SPR $s nao esta na lista conferida do e200z6" ;; esac
 done
 
+if [ -n "${E83_XTAL_HZ:-}" ]; then APP="$OUT/e83_openems_app.bin"; else APP="$OUT/app_verificacao_8mhz.bin"; fi
 # Imagem do estagio 2 para o bootloader: de M0 em diante (sem o RCHW, que e do estagio 1), com length e crc no cabecalho.
 if "${OBJCOPY_PPC:-powerpc-linux-gnu-objcopy}" -O binary --remove-section .rchw --gap-fill 0xFF "$OUT/e83_openems.elf" "$OUT/app.raw" \
-    && python3 "$MPC/tools/carimba_app.py" "$OUT/app.raw" "$OUT/e83_openems_app.bin"; then
+    && python3 "$MPC/tools/carimba_app.py" "$OUT/app.raw" "$APP"; then
     "$HOSTCXX" -std=c++17 -O2 -Wall -Wextra -Werror -DE83_HOST_TEST -DE83_XTAL_HZ=$XTAL -I$PORT -I$MPC -I$OE/src \
         "$MPC/test_bootloader.cpp" "$MPC/bootloader.cpp" -o "$OUT/t_bootloader" \
-        && "$OUT/t_bootloader" "$OUT/e83_openems_app.bin" || bad "teste de host do bootloader"
+        && "$OUT/t_bootloader" "$APP" || bad "teste de host do bootloader"
 else
     bad "imagem do estagio 2 nao gerada"
 fi
@@ -278,7 +282,7 @@ for v in 1 0; do
         && "$HOSTCXX" -std=c++17 $f -I$PORT -I$OE/src "$MPC/sim_bootloader.cpp" "$MPC/bootloader.cpp" "$MPC/boot_can_stream.cpp" \
             "$OUT/sim_bf$v.o" -o "$OUT/sim_boot$v" || bad "sim_bootloader (portoes $v) nao compila"
 done
-timeout 180 python3 "$MPC/tools/test_boot_can_update.py" "$OUT/sim_boot1" "$OUT/sim_boot0" "$OUT/e83_openems_app.bin" \
+timeout 180 python3 "$MPC/tools/test_boot_can_update.py" "$OUT/sim_boot1" "$OUT/sim_boot0" "$APP" \
     || bad "programa do PC (boot_can_update.py) contra o bootloader"
 # Estagio 1, com os pads do CAN ligados e desligados: com 0 o compilador descarta o driver.
 for v in 1 0; do

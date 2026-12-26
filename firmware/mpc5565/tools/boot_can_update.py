@@ -4,7 +4,7 @@
 
 Uso:
     sudo ip link set can0 up type can bitrate 500000 restart-ms 100
-    boot_can_update.py can0 e83_openems_app.bin      (e ligar a ECU quando ele pedir)
+    boot_can_update.py can0 e83_app_<cristal>hz.bin      (e religar a ECU quando ele pedir)
 
 Os IDs CAN sao inventados por este projeto: so na bancada, com a E83 fora do carro.
 Saida: 0 = o bootloader conferiu a imagem e saltou; 1 = falhou; 2 = gravou, mas o salto nao foi confirmado.
@@ -183,7 +183,7 @@ def update(link: Link, image: bytes, log) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("interface", help="interface SocketCAN, ex.: can0")
-    ap.add_argument("app", help="e83_openems_app.bin (imagem do estagio 2, ja carimbada)")
+    ap.add_argument("app", help="imagem do estagio 2 gerada por firmware/build_e83.sh")
     args = ap.parse_args()
     try:
         with open(args.app, "rb") as f:

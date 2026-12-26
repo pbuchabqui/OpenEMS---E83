@@ -52,7 +52,9 @@ cd firmware/mpc5565
 ./check.sh          # monta, linka, audita mnemônicos e SPRs contra o e200z6
 ```
 
-O script **não executa no chip** — apenas valida estaticamente que o binário é legal para o núcleo.
+Imagens de gravar (app e bootloader), com o cristal medido: `firmware/build_e83.sh`; ver [bancada](docs/bancada.md), 2.5.
+
+O `check.sh` **não executa no chip** — apenas valida estaticamente que o binário é legal para o núcleo.
 
 ## eTPU1 (Engine Control Set — AN4907)
 

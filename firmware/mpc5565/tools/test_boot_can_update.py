@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """boot_can_update.py contra o codigo do bootloader rodando no PC (sim_bootloader.cpp), com quadros perdidos e quedas.
 
-Uso: test_boot_can_update.py <sim> <sim com os portoes desligados> [e83_openems_app.bin]
+Uso: test_boot_can_update.py <sim> <sim com os portoes desligados> [app.bin]
 """
 import contextlib
 import io

@@ -13,7 +13,7 @@ Este repositório é público: o backup da GM, a senha, o VIN e dados de imobili
 | **Programa do PC que grava em arquivo o que a leitura acima manda**, duas vezes, comparando o hash | etapa 2 |
 | **Medir na placa real a tabela de blocos do `bam_flasher.c`** (L0-L5, M0/M1 e agora também HB0-HB11, cobrindo a Flash de 2 MB inteira): todo o mapa e os três registradores de bloqueio (LMLR/SLMLR e o HLR, achado por offset) vêm de cruzar com uma fonte aberta de terceiros, nunca medidos num chip de verdade | etapa 2.2 |
 | **Serviço do watchdog externo (SBC).** Há só o gancho vazio `e83_sbc_service` (`mpc5565/bancada_main.c`): a placa pode reiniciar em ciclo (plano, 1.3) | etapa 3 |
-| **CAN e NVM na imagem de bancada**, e uma receita de firmware completo (o `link_openems.sh` usa cristal fixo de 8 MHz e não recebe os portões) | etapas 4 e 5 em diante |
+| **CAN e NVM na imagem de bancada** | etapas 4 e 5 |
 | **Pads de CRANK, CAM e SPARK.** `ECU_Hardware_Init` não os configura. `E83_PINOUT_CONFIRMADO` só cala um aviso, não configura pino | etapas 7 e 8 |
 | **Drivers de ETB, wastegate, GPIO, PWM e relés** (hoje HAL inerte) e o SPI dos drivers inteligentes, se a placa os usar | etapa 8 |
 | **Janela e amostragem de detonação** (`knock_window_open` não tem quem chame) | etapa 9 |
@@ -101,14 +101,20 @@ Um bootloader fixo em L0 (estágio 1) atualiza por CAN o OpenEMS, que fica de M0
 - **Protocolo** (`mpc5565/boot_proto.h`): a cada boot, 200 ms à espera de `W` pelo CAN; o PC repete o `W` até receber `K`. Depois, `S`/`P`/`E` como na seção 2.4 e `J` para saltar. Os dois IDs de CAN são **inventados para a bancada**: varrer o barramento antes de usar com o chicote ligado.
 - **O estágio 1 recusa gravar ou apagar abaixo de M0** (ele mesmo e a NVM), antes de chegar ao motor de Flash.
 - **Só salta para um app inteiro**: M0 começa com um cabeçalho de 16 B (`boot_image.h`: magic, entrada, tamanho, CRC-32), conferido a cada boot com leitura protegida contra ECC. App apagado, incompleto ou corrompido: fica no modo de atualização. O CRC lê a imagem toda (~210 KB) e atrasa o boot; estimativa de dezenas a poucas centenas de ms, além da janela, **a medir na placa**.
-- **Imagem a gravar**: `e83_openems_app.bin`, gerada pelo `link_openems.sh` (começa em M0, já com tamanho e CRC, por `tools/carimba_app.py`). Nunca um `.bin` do ELF inteiro: ele começa em `0x0` e passaria por cima do estágio 1 e da NVM. A que o script gera hoje usa um cristal de 8 MHz suposto e serve só para verificação.
+- **Imagens a gravar**: `firmware/build_e83.sh` gera as duas, com o cristal medido, em `firmware/build/e83/`:
+  ```bash
+  OPENEMS_DIR=/caminho/do/OpenEMS E83_XTAL_HZ=<medido na etapa 1> \
+      CAN_PADS=1 WRITE_VERIFIED=1 ERASE_VERIFIED=1 ./build_e83.sh     # UART_PADS=1 só com TXDA/RXDA confirmados
+  ```
+  Usar o valor **nominal** (7.999.850 Hz medidos são 8000000). Aceita 8, 10, 16 e 20 MHz. Sem o cristal, ou sem os três portões confirmados, ele recusa. Sensores analógicos, bicos e apagamento da NVM saem sempre desligados: cada um exige mudança de código ou medição antes (etapas 5, 6 e 8).
+- **Só gravar o bootloader depois que a imagem de bancada (etapa 3), gerada com o mesmo `E83_XTAL_HZ`, mostrar 1 s entre linhas no osciloscópio.** Com o cristal errado em L0 o CAN sai na taxa errada, e só BAM ou JTAG recuperam.
+- Nunca gravar um `.bin` do ELF inteiro: ele começa em `0x0` e passaria por cima do estágio 1 e da NVM. O `app_verificacao_8mhz.bin` do `link_openems.sh` também não é para gravar.
 - **Salto**: espera a última resposta sair, para o CAN e entrega o chip como num reset; o app refaz tudo, inclusive o FMPLL.
 - **Não prende a ECU**: 30 s sem comando válido e com app válido, salta. As esperas de TX têm limite e o bus-off é recuperado.
 - **`CAN_PADS=1` no `build_bootloader.sh` é obrigatório para gravar em L0**, e só depois de confirmar o transceptor em CNTXA/CNRXA. Sem isso a imagem não ouve o CAN e nunca aceitaria uma atualização. Os portões de gravação e apagamento (2.4) valem aqui também.
 - **Tamanho**: 15.288 B de 16.384 (L0), com os três portões ligados.
-- **Atualizar pelo PC** (Linux, adaptador com SocketCAN, só na bancada): ligar a interface com `sudo ip link set can0 up type can bitrate 500000 restart-ms 100`, rodar `mpc5565/tools/boot_can_update.py can0 e83_openems_app.bin` e desligar e ligar a ECU quando ele pedir. Ele confere o arquivo antes de tudo, apaga só os blocos da imagem, grava o cabeçalho por último e termina com o bootloader conferindo o CRC. Se parar no meio, a ECU fica esperando: rodar de novo. Testado no PC contra o código do bootloader, com quadros perdidos e corrompidos e queda no meio; **nunca com a placa nem com um adaptador CAN real**.
+- **Atualizar pelo PC** (Linux, adaptador com SocketCAN, só na bancada): ligar a interface com `sudo ip link set can0 up type can bitrate 500000 restart-ms 100`, rodar `mpc5565/tools/boot_can_update.py can0 e83_app_<cristal>hz.bin` e desligar e ligar a ECU quando ele pedir. Ele confere o arquivo antes de tudo, apaga só os blocos da imagem, grava o cabeçalho por último e termina com o bootloader conferindo o CRC. Se parar no meio, a ECU fica esperando: rodar de novo. Testado no PC contra o código do bootloader, com quadros perdidos e corrompidos e queda no meio; **nunca com a placa nem com um adaptador CAN real**.
 - **Ainda falta**:
-  - gerar o app e o estágio 1 com o cristal medido (o `link_openems.sh` fixa 8 MHz);
   - o carregador que manda a primeira imagem pelo BAM;
   - confirmar no chip que regravar uma página com o mesmo dado é aceito (acontece quando só a resposta se perde);
   - testar o ciclo completo na placa.
