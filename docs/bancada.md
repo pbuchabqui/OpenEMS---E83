@@ -80,7 +80,7 @@ A meia-palavra baixa da censura (`0x00FF_FDE2`) é **independente** da alta: con
    tools/bam_load.py serial /dev/ttyUSB0 <cristal> /tmp/e83-build/leitor/e83_leitor.bin
    tools/le_flash.py serial /dev/ttyUSB0 ~/backup_e83_1
    ```
-   Pelo CAN, trocar a taxa do `can0` para 500 kbit/s entre a carga e a leitura (o `bam_load.py` mostra o comando). O programa lê tudo duas vezes, compara e confere se o conteúdo faz sentido. São minutos: sem o SBC inibido, a placa pode reiniciar no meio.
+   Pelo CAN com o CYD, trocar `serial` por `can`: a taxa muda sozinha. Com SocketCAN, passar o `can0` para 500 kbit/s entre a carga e a leitura (o `bam_load.py` mostra o comando). O programa lê tudo duas vezes, compara e confere se o conteúdo faz sentido. São minutos: sem o SBC inibido, a placa pode reiniciar no meio.
 4. **Se o `bam_load.py` disser que a senha foi recusada** (o chip ecoa a senha e se cala), `0x00FF_FDE2` é `0x55AA` e a GM gravou uma senha própria de 64 bits, que não temos e **não há como adivinhar**. Este caminho termina aqui; o mesmo vale para o backup se a Flash estiver desabilitada.
 
 Passa (caminho B) se o `le_flash.py` terminar com "completo" (saída 0): duas leituras idênticas, nenhum trecho com erro de ECC, identificador de boot presente e *shadow block* coerente com a senha aceita. **"INCOMPLETO" não libera o apagamento.** Mesma ressalva do caminho A: prova a leitura, não a restauração.
@@ -148,7 +148,7 @@ Antes de carregar:
 
   | | CAN A (`CNTXA`/`CNRXA`) | Serial (`TXDA`/`RXDA`) |
   |---|---|---|
-  | Adaptador | USB-CAN com SocketCAN nativo e taxa livre (`gs_usb`/candleLight) | USB-serial TTL com nível selecionável de 3,3 e 5 V |
+  | Adaptador | CYD com transceiver (abaixo), ou USB-CAN com SocketCAN nativo e taxa livre (`gs_usb`/candleLight) | USB-serial TTL com nível selecionável de 3,3 e 5 V |
   | Não serve | ELM327; firmware `slcan` (as taxas padrão não incluem 200 e 400 kbit/s) | RS-232; adaptador só de 3,3 V se a placa usar 5 V |
   | Onde ligar | CANH/CANL, se o transceptor da placa for o da CAN A (**a confirmar**) | nos dois sinais, na placa |
   | Taxa com 8 / 10 / 16 / 20 MHz | 200 / 250 / 400 / 500 kbit/s | 9600 / 12000 / 19200 / 24000 baud |
@@ -156,11 +156,23 @@ Antes de carregar:
   - **Tensão da serial:** `TXDA`, `RXDA` e os pinos de boot são alimentados por `VDDEH6`, que o RM admite de 3,3 a 5 V. **Medir antes de ligar** e escolher o nível do adaptador igual.
   - **CAN:** o transceptor pode estar em repouso (controlado pelo SBC), e a e2279 pede `RXDA` em nível alto. O barramento precisa de terminação.
   - As duas exigem abrir o módulo, por causa dos pinos de boot.
+  - **CYD (ESP32-2432S028R) como adaptador CAN** (`firmware/adaptador_can_cyd`; compila, protocolo testado no PC, **nunca rodou num CYD**). Gravar **apaga o que estiver no CYD**:
+    ```
+    cd firmware/adaptador_can_cyd && pio run -t upload
+    ../mpc5565/tools/can_port.py /dev/ttyUSB0        # autoteste, com o transceiver ligado e a ECU desconectada
+    ```
+    | CN1 do CYD | Transceiver |
+    |---|---|
+    | GPIO22 | TX (CTX, D, TXD) |
+    | GPIO27 | RX (CRX, R, RXD) |
+    | 3,3 V e GND | alimentação do **SN65HVD230** |
+
+    TJA1050 e MCP2551 precisam de 5 V e de um divisor no RX: o ESP32 não aceita 5 V. Fontes públicas divergem sobre o GPIO22 no CN1 (ele também está no P3): conferir a serigrafia; o autoteste acusa. Antes de ligar à ECU: GND comum e, com tudo desligado, cerca de 60 Ω entre CANH e CANL.
   - **Pelo CAN funcionam a carga e o backup;** as imagens de bancada e de gravação ainda respondem apenas pela serial.
 - **Carga** (`mpc5565/tools/bam_load.py`, testado só contra um simulador):
   ```
   tools/bam_load.py serial /dev/ttyUSB0 <cristal em Hz> e83_bancada.bin --monitor
-  tools/bam_load.py can can0 <cristal em Hz> e83_bancada.bin
+  tools/bam_load.py can /dev/ttyUSB0 <cristal em Hz> e83_leitor.bin      # CYD; com SocketCAN, can0
   ```
   O eco completo não prova que a imagem executou, e RX ligado em TX também o produz: a prova é o relatório da imagem.
 - **SBC.** Durante a carga **ninguém o atende**, e o gancho no firmware não resolve isso. Se ele reiniciar a placa em dezenas de milissegundos, a carga nunca termina: é preciso inibi-lo por fora, de um modo **a definir** quando o CI for identificado.

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Atualiza o OpenEMS (estagio 2) da E83 pelo CAN, falando com o bootloader (mpc5565/boot_proto.h). So Linux
-(SocketCAN), sem dependencias. NAO testado com a placa: so contra o codigo do bootloader no PC (test_boot_can_update.py).
+"""Atualiza o OpenEMS (estagio 2) da E83 pelo CAN, falando com o bootloader (mpc5565/boot_proto.h). Porta: o
+adaptador CYD (/dev/ttyUSB0, exige pyserial) ou uma interface SocketCAN (can0). NAO testado com a placa: so contra o codigo do bootloader no PC (test_boot_can_update.py).
 
 Uso:
-    sudo ip link set can0 up type can bitrate 500000 restart-ms 100
+    boot_can_update.py /dev/ttyUSB0 e83_app_<cristal>hz.bin
+    sudo ip link set can0 up type can bitrate 500000 restart-ms 100      (so com SocketCAN)
     boot_can_update.py can0 e83_app_<cristal>hz.bin      (e religar a ECU quando ele pedir)
 
 Os IDs CAN sao inventados por este projeto: so na bancada, com a E83 fora do carro.
@@ -12,17 +13,18 @@ Saida: 0 = o bootloader conferiu a imagem e saltou; 1 = falhou; 2 = gravou, mas 
 import argparse
 import errno
 import os
-import socket
 import struct
 import sys
 import time
 import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import can_port  # noqa: E402
 import carimba_app  # noqa: E402
 
 CMD_ID = 0x6F0
 RSP_ID = 0x6F1
+BITRATE = 500000
 FRAME = struct.Struct("=IB3x8s")   # struct can_frame do Linux
 PAGE = 32
 # Blocos de M0 em diante: (indice em e83_flash_blocks, bam_flasher.c; endereco). Todos de 128 KB.
@@ -95,13 +97,8 @@ class Link:
         return self.send(b"S") and self.recv(PING_S) == b"K"
 
 
-def open_can(ifname: str) -> socket.socket:
-    s = socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW)
-    mask = socket.CAN_SFF_MASK | socket.CAN_EFF_FLAG | socket.CAN_RTR_FLAG
-    s.setsockopt(socket.SOL_CAN_RAW, socket.CAN_RAW_FILTER, struct.pack("=II", RSP_ID, mask))
-    s.bind((ifname,))
-    s.settimeout(1.0)
-    return s
+def open_can(port: str):
+    return can_port.open_can(port, BITRATE, RSP_ID)
 
 
 def with_crc(cmd: bytes, body: bytes) -> bytes:
@@ -182,7 +179,7 @@ def update(link: Link, image: bytes, log) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("interface", help="interface SocketCAN, ex.: can0")
+    ap.add_argument("interface", help="/dev/ttyUSB0 (adaptador CYD) ou can0 (SocketCAN)")
     ap.add_argument("app", help="imagem do estagio 2 gerada por firmware/build_e83.sh")
     args = ap.parse_args()
     try:
@@ -192,11 +189,13 @@ def main() -> int:
     except (OSError, ValueError) as e:
         print(f"{args.app}: {e}\nNada foi enviado.", file=sys.stderr)
         return 1
-    setup = f"sudo ip link set {args.interface} up type can bitrate 500000 restart-ms 100"
+    setup = ""
+    if not args.interface.startswith("/"):
+        setup = f"\nA interface esta ligada? sudo ip link set {args.interface} up type can bitrate {BITRATE} restart-ms 100"
     try:
         sock = open_can(args.interface)
     except OSError as e:
-        print(f"{args.interface}: {e}\nLigar a interface com: {setup}", file=sys.stderr)
+        print(f"{args.interface}: {e}{setup}", file=sys.stderr)
         return 1
     again = "Se o apagamento ja tinha comecado, a ECU fica esperando: basta rodar de novo."
     with sock:
@@ -210,7 +209,7 @@ def main() -> int:
             print(f"FALHA: {e}.\n{again}", file=sys.stderr)
             return 1
         except OSError as e:
-            print(f"FALHA: {args.interface}: {e}. A interface esta ligada? {setup}\n{again}", file=sys.stderr)
+            print(f"FALHA: {args.interface}: {e}{setup}\n{again}", file=sys.stderr)
             return 1
         except KeyboardInterrupt:
             print(f"\nInterrompido. {again}", file=sys.stderr)

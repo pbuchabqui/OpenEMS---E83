@@ -4,7 +4,7 @@ Nunca grava no chip. NAO testado com a placa: so contra o codigo da imagem no PC
 
 Uso:
     le_flash.py serial /dev/ttyUSB0 pasta_nova
-    le_flash.py can can0 pasta_nova          (can0 a 500 kbit/s: a taxa da carga pelo BAM era outra)
+    le_flash.py can /dev/ttyUSB0 pasta_nova      (adaptador CYD; ou can0 a 500 kbit/s, com SocketCAN)
 A pasta nao pode ficar num repositorio git: o backup traz a senha do chip e dados da GM. Nada e sobrescrito.
 Saida: 0 = backup completo; 1 = falhou; 2 = salvo, mas INCOMPLETO; 3 = Flash bloqueada pela censura.
 So o 0 libera pensar em apagar a Flash.
@@ -13,7 +13,6 @@ import argparse
 import collections
 import hashlib
 import os
-import socket
 import struct
 import sys
 import time
@@ -26,7 +25,6 @@ import boot_can_update  # noqa: E402
 BLOCK = 1024
 REGIONS = (("shadow", 0x00FFFC00, 0x400), ("flash", 0x00000000, 0x200000))
 BOOT_BLOCKS = (0x0, 0x4000, 0x10000, 0x1C000, 0x20000, 0x30000)   # onde o BAM procura o RCHW
-CAN_BITRATE = 500000
 RETRIES = 5
 REPLY_S = 1.0
 SILENCE_S = 0.2
@@ -223,7 +221,7 @@ def backup(link, out_dir: str, log=print, progress=lambda done, total: None) -> 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("via", choices=("serial", "can"))
-    ap.add_argument("port", help="ex.: /dev/ttyUSB0 ou can0")
+    ap.add_argument("port", help="ex.: /dev/ttyUSB0; no CAN, o adaptador CYD ou can0")
     ap.add_argument("out", help="pasta nova, fora de qualquer repositorio git")
     args = ap.parse_args()
 
@@ -237,10 +235,6 @@ def main() -> int:
             import serial
             with serial.Serial(args.port, 115200, timeout=REPLY_S) as port:
                 return backup(SerialLink(port), out, progress=progress)
-        have = bam_load.can_bitrate_configured(args.port)
-        if have not in (None, CAN_BITRATE):
-            raise ReadError(f"{args.port} esta a {have} bit/s e a imagem fala a {CAN_BITRATE}. Corrigir: sudo ip link set "
-                            f"{args.port} down; sudo ip link set {args.port} up type can bitrate {CAN_BITRATE} restart-ms 100")
         with boot_can_update.open_can(args.port) as sock:
             return backup(CanLink(sock), out, progress=progress)
     except Blocked as e:

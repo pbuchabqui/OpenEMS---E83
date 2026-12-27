@@ -405,6 +405,11 @@ else
     bad "build_leitor.sh (serial): $(grep -m3 -E 'error|ASSERT' "$OUT/leitor.log" | tr '\n' ' ')"
 fi
 
+# 13. Adaptador CAN no CYD: a porta do PC (tools/can_port.py) contra o protocolo do firmware. O firmware em si compila com
+#     `pio run` em ../adaptador_can_cyd e nao e exigido aqui.
+c++ -std=c++17 -O2 -Wall -Wextra -Werror ../adaptador_can_cyd/sim_cyd.cpp -o "$OUT/sim_cyd" \
+    && timeout 60 python3 tools/test_can_port.py "$OUT/sim_cyd" || bad "test_can_port (adaptador CYD)"
+
 # Recusas do ../build_e83.sh (imagens de gravar), cada uma pelo motivo certo e antes de compilar. O ultimo campo e o
 # trecho esperado da mensagem; os cristais validos param so na falta do OPENEMS_DIR.
 recusa() {

@@ -4,18 +4,19 @@ NAO testado com a placa: so contra um simulador (test_bam_load.py). Protocolo: M
 
 Uso (a ECU ja ligada em modo de boot serial, docs/bancada.md, etapa 3):
     bam_load.py serial /dev/ttyUSB0 <cristal em Hz> imagem.bin [--monitor]
-    bam_load.py can can0 <cristal em Hz> imagem.bin
-A taxa sai do cristal: na serial, cristal x 3 / 2500; no CAN, cristal / 40, configurado antes no can0.
-Serial exige pyserial; CAN exige Linux (SocketCAN). So na bancada, com a E83 fora do carro.
+    bam_load.py can /dev/ttyUSB0 <cristal em Hz> imagem.bin      (adaptador CYD; ou can0, com SocketCAN)
+A taxa sai do cristal: na serial, cristal x 3 / 2500; no CAN, cristal / 40 (com SocketCAN, configurar antes).
+Serial e CYD exigem pyserial. So na bancada, com a E83 fora do carro.
 Saida: 0 = todos os bytes voltaram iguais no eco (nao prova que a imagem executou); 1 = falhou.
 """
 import argparse
-import json
-import socket
+import os
 import struct
-import subprocess
 import sys
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import can_port  # noqa: E402
 
 PASSWORD = bytes.fromhex("FEEDFACECAFEBEEF")   # senha publica do RM, tambem a de fabrica na Flash
 LOAD_ADDR = 0x40000000
@@ -117,15 +118,6 @@ def load(link, image: bytes, xtal: int, clock=time.monotonic, progress=lambda do
     send(3, image, lambda i: f"o chip parou de responder no byte {i} de {len(image)} (reinicio?). {REDO}")
 
 
-def can_bitrate_configured(iface: str):
-    """Taxa atual da interface; None se nao der para saber (ex.: vcan)."""
-    try:
-        out = subprocess.run(["ip", "-details", "-json", "link", "show", iface], capture_output=True, text=True, check=True)
-        return json.loads(out.stdout)[0]["linkinfo"]["info_data"]["bittiming"]["bitrate"]
-    except (OSError, subprocess.CalledProcessError, ValueError, LookupError, TypeError):
-        return None
-
-
 def monitor(port, out=sys.stdout) -> None:
     """Primeira linha da imagem de bancada na taxa do BAM; as seguintes em 115200 (bancada.h)."""
     def show(data):
@@ -150,7 +142,7 @@ def monitor(port, out=sys.stdout) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("via", choices=("serial", "can"))
-    ap.add_argument("port", help="ex.: /dev/ttyUSB0 ou can0")
+    ap.add_argument("port", help="ex.: /dev/ttyUSB0; no CAN, o adaptador CYD ou can0")
     ap.add_argument("xtal", type=int, help="cristal medido, valor nominal em Hz")
     ap.add_argument("image")
     ap.add_argument("--monitor", action="store_true", help="so serial: mostra o que a imagem de bancada responde")
@@ -181,16 +173,13 @@ def main() -> int:
                 if args.monitor:
                     monitor(port)
         else:
-            want = can_bitrate(args.xtal)
-            have = can_bitrate_configured(args.port)
-            if have not in (None, want):
-                raise LoadError(f"{args.port} esta a {have} bit/s e o BAM usa {want}. Corrigir: sudo ip link set {args.port} down; "
-                                f"sudo ip link set {args.port} up type can bitrate {want} sample-point 0.833")
-            with socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW) as sock:
-                sock.bind((args.port,))
+            with can_port.open_can(args.port, can_bitrate(args.xtal)) as sock:
+                print(f"CAN a {can_bitrate(args.xtal)} bit/s")
                 load(CanLink(sock), image, args.xtal, progress=progress)
-            print(f"carga completa; o eco confere. A imagem de leitura fala a 500 kbit/s; antes do le_flash.py: "
-                  f"sudo ip link set {args.port} down; sudo ip link set {args.port} up type can bitrate 500000 restart-ms 100")
+            print("carga completa; o eco confere")
+            if not args.port.startswith("/"):
+                print(f"As imagens falam a 500 kbit/s: sudo ip link set {args.port} down; "
+                      f"sudo ip link set {args.port} up type can bitrate 500000 restart-ms 100")
         return 0
     except (LoadError, OSError) as e:
         print(f"\nfalhou: {e}", file=sys.stderr)
