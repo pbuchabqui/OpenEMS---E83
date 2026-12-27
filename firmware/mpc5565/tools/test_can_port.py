@@ -117,7 +117,7 @@ def linha_corrompida():
             e.can.buf += bad + b"\r"
         e.bus.send(f(0x6F1, b"ok"))
         assert e.can.recv(16) == f(0x6F1, b"ok")
-        for bad in (b"t8001AA", b"t6F19", b"t6F1", b"t6F0211", b"t6F01A", b"t6f0100", b"x", b"B500000", b"O", b"A", b"t" * 300):
+        for bad in (b"t8001AA", b"t6F19", b"t6F1", b"t6F0211", b"t6F01A", b"t6f0100", b"x", b"B500000", b"O", b"A", b"P", b"t" * 300):
             e.can.port.write(bad + b"\r")
             assert e.can._line(1.0) == b"?", bad
         e.can.send(f(0x6F0, b"ok"))
@@ -139,6 +139,7 @@ def taxas():
 def autoteste():
     with Cyd(0) as e:
         assert e.can.self_test() == {200000: True, 250000: True, 400000: False, 500000: True}
+        assert e.can.pins() == "110100000"
 
 
 def porta_errada():

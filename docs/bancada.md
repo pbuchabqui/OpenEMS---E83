@@ -156,7 +156,7 @@ Antes de carregar:
   - **Tensão da serial:** `TXDA`, `RXDA` e os pinos de boot são alimentados por `VDDEH6`, que o RM admite de 3,3 a 5 V. **Medir antes de ligar** e escolher o nível do adaptador igual.
   - **CAN:** o transceptor pode estar em repouso (controlado pelo SBC), e a e2279 pede `RXDA` em nível alto. O barramento precisa de terminação.
   - As duas exigem abrir o módulo, por causa dos pinos de boot.
-  - **CYD (ESP32-2432S028R) como adaptador CAN** (`firmware/adaptador_can_cyd`; compila, protocolo testado no PC, **nunca rodou num CYD**). Gravar **apaga o que estiver no CYD**:
+  - **CYD (ESP32-2432S028R) como adaptador CAN** (`firmware/adaptador_can_cyd`; grava e fala com o PC num CYD real; o CAN ainda **não** passou pelo transceiver). Gravar **apaga o que estiver no CYD**:
     ```
     cd firmware/adaptador_can_cyd && pio run -t upload
     ../mpc5565/tools/can_port.py /dev/ttyUSB0        # autoteste, com o transceiver ligado e a ECU desconectada
@@ -167,7 +167,7 @@ Antes de carregar:
     | GPIO27 | RX (CRX, R, RXD) |
     | 3,3 V e GND | alimentação do **SN65HVD230** |
 
-    TJA1050 e MCP2551 precisam de 5 V e de um divisor no RX: o ESP32 não aceita 5 V. Fontes públicas divergem sobre o GPIO22 no CN1 (ele também está no P3): conferir a serigrafia; o autoteste acusa. Antes de ligar à ECU: GND comum e, com tudo desligado, cerca de 60 Ω entre CANH e CANL.
+    TJA1050 e MCP2551 precisam de 5 V e de um divisor no RX: o ESP32 não aceita 5 V. Fontes públicas divergem sobre o GPIO22 no CN1 (ele também está no P3): conferir a serigrafia; o autoteste acusa e, se falhar, lê os pinos e aponta o fio suspeito. Antes de ligar à ECU: GND comum e, com tudo desligado, cerca de 60 Ω entre CANH e CANL.
   - **Pelo CAN funcionam a carga, o backup e a gravação.** A imagem de bancada (etapa 3) só responde pela serial; ver abaixo o que a substitui.
 - **Carga** (`mpc5565/tools/bam_load.py`, testado só contra um simulador):
   ```

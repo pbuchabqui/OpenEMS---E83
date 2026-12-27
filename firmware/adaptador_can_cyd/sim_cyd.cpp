@@ -16,6 +16,7 @@ struct Sim : Placa {
     bool abre(uint32_t t) override { taxa = t; return true; }
     void fecha() override { taxa = 0u; }
     bool autoteste(uint32_t t) override { return t != 400000u; }
+    void pinos(bool r[9]) override { r[0] = r[1] = r[3] = true; }
     void escreve(const char *p, size_t n) override
     {
         if (send(serial, p, n, MSG_NOSIGNAL) != ssize_t(n)) { std::exit(0); }

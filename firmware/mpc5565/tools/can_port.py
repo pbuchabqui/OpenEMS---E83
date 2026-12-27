@@ -127,6 +127,13 @@ class CydCan:
             raise CanPortError(f"autoteste sem resposta valida: {line!r}")
         return {rate: line[1 + i:2 + i] == b"1" for i, rate in enumerate(RATES)}
 
+    def pins(self) -> str:
+        self.port.write(b"P\r")
+        line = self._line(3.0)
+        if line is None or len(line) != 10 or line[:1] != b"P" or set(line[1:]) - set(b"01"):
+            raise CanPortError(f"diagnostico sem resposta valida: {line!r}")
+        return line[1:].decode()
+
     def close(self) -> None:
         try:
             self.port.write(b"C\r")   # solta o barramento e descarta quadros pendentes
@@ -184,6 +191,26 @@ def open_can(port: str, bitrate: int, rx_id=None):
     return s
 
 
+def explain(pins: str) -> str:
+    """pins: controlador; RX com TX alto/baixo, com pull-up e com pull-down; o mesmo com os pinos trocados."""
+    direct, swapped = pins[1:5], pins[5:]
+    if pins[0] == "0":
+        return "o controlador CAN do ESP32 falhou sozinho, sem depender dos fios: problema no firmware ou no chip"
+    if direct == "1010":
+        return ("os fios e o transceiver respondem em baixa velocidade, mas nao nas taxas do CAN: falta terminacao entre CANH e "
+                "CANL (120 ohm), ou o modulo esta em modo lento")
+    if swapped == "1010":
+        return "CTX e CRX estao trocados: CTX vai no GPIO22 e CRX no GPIO27"
+    if direct == "1100":
+        return "nada comanda o GPIO27: CRX solto, no pino errado, ou transceiver sem alimentacao (3,3 V e GND)"
+    if direct == "1111":
+        return ("o GPIO27 fica em nivel alto e ignora o GPIO22: CTX solto ou no pino errado (conferir se o CN1 traz o GPIO22; ele "
+                "tambem esta no P3), CANH/CANL em curto, ou modulo desligado se a placa tiver pull-up no GPIO27")
+    if direct == "0000":
+        return "o CRX fica sempre em nivel baixo: barramento ocupado, CANH/CANL ligados a algo, ou modulo com defeito"
+    return "leitura inesperada dos pinos: conferir todos os fios"
+
+
 def main() -> int:
     if len(sys.argv) != 2 or not sys.argv[1].startswith("/"):
         print(__doc__, file=sys.stderr)
@@ -191,6 +218,7 @@ def main() -> int:
     try:
         with CydCan(open_serial(sys.argv[1])) as can:
             result = can.self_test()
+            pins = "" if all(result.values()) else can.pins()
     except OSError as e:
         print(f"falhou: {e}", file=sys.stderr)
         return 1
@@ -199,7 +227,7 @@ def main() -> int:
     if all(result.values()):
         print("adaptador e transceiver funcionando")
         return 0
-    print("conferir: CTX no GPIO22, CRX no GPIO27, alimentacao do transceiver, e a ECU DESLIGADA do CAN")
+    print(f"diagnostico ({pins}): {explain(pins)}\nA ECU tem de estar desligada do CAN neste teste.")
     return 1
 
 
