@@ -7,6 +7,7 @@
 #include <soc/io_mux_reg.h>
 #include <string.h>
 
+#include "painel.h"
 #include "protocolo.h"
 
 namespace {
@@ -109,28 +110,45 @@ struct Cyd : Placa {
     {
         const bool ok = liga(taxa, TWAI_MODE_NORMAL);
         if (!ok) { tx_recessivo(); }
+        if (ok) {
+            g_estado.tx = g_estado.rx = g_estado.tec = g_estado.rec = g_estado.bus_off = 0u;
+            g_estado.taxa = taxa;
+        }
         return ok;
     }
-    void fecha() override { desliga(); }
+    void fecha() override { desliga(); g_estado.taxa = 0u; }
     bool envia(const Quadro &q) override
     {
         twai_message_t m = {};
         m.identifier = q.id;
         m.data_length_code = q.dlc;
         memcpy(m.data, q.data, sizeof m.data);
-        return twai_transmit(&m, 0) == ESP_OK;
+        const bool ok = twai_transmit(&m, 0) == ESP_OK;
+        if (ok) { ++g_estado.tx; }
+        return ok;
     }
     /* O controlador le de volta os proprios bits pelo transceiver: prova os pinos, a ligacao e o CI. */
-    bool autoteste(uint32_t taxa) override { return laco(taxa, false); }
+    bool autoteste(uint32_t taxa) override
+    {
+        const bool ok = laco(taxa, false);
+        for (int i = 0; i < 4; ++i) {
+            if (kTaxas[i] == taxa) { ++g_estado.testes[i]; if (ok) { ++g_estado.bons[i]; } }
+        }
+        return ok;
+    }
     void pinos(bool r[10]) override
     {
         r[0] = laco(500000u, true);
         niveis(kTx, kRx, r + 1);
         niveis(kRx, kTx, r + 5);
         r[9] = dominante_cai();
+        bool c[10];
+        memcpy(c, r, sizeof c);
+        g_estado.diag = diagnostico(c);
         pinMode(kRx, INPUT);
         tx_recessivo();
     }
+    void luz(uint8_t v) override { g_estado.luz = v; }
     void escreve(const char *p, size_t n) override { Serial.write(reinterpret_cast<const uint8_t *>(p), n); }
 };
 
@@ -141,9 +159,76 @@ void cuida_bus_off()
 {
     twai_status_info_t s;
     if (twai_get_status_info(&s) != ESP_OK) { return; }
-    if (s.state == TWAI_STATE_BUS_OFF) { twai_initiate_recovery(); }
+    g_estado.tec = s.tx_error_counter;
+    g_estado.rec = s.rx_error_counter;
+    if (s.state == TWAI_STATE_BUS_OFF) { ++g_estado.bus_off; twai_initiate_recovery(); }
     if (s.state == TWAI_STATE_STOPPED) { twai_start(); }
 }
+
+constexpr uint32_t kMedirMs = 20000u;
+uint32_t g_fim = 0u;
+int g_vez = 0;
+bool g_rodada_ok = true;
+
+void para_local()
+{
+    if (g_estado.modo == Modo::Parado) { return; }
+    tx_recessivo();
+    g_estado.modo = Modo::Parado;
+}
+
+/* Testes pedidos na tela. So com o canal fechado, e o PC tem prioridade: qualquer byte dele encerra o teste. */
+void cuida_local()
+{
+    switch (g_pedido.exchange(Pedido::Nenhum)) {
+    case Pedido::Nenhum: break;
+    case Pedido::Parar: para_local(); break;
+    case Pedido::Testar:
+        for (int i = 0; i < 4; ++i) { g_estado.testes[i] = 0u; g_estado.bons[i] = 0u; }
+        g_estado.diag = Diag::Nenhum;
+        g_vez = 0;
+        g_rodada_ok = true;
+        g_estado.modo = Modo::Testando;
+        break;
+    case Pedido::Medir:
+        g_fim = millis() + kMedirMs;
+        g_estado.resta_s = kMedirMs / 1000u;
+        g_estado.modo = Modo::Medindo;
+        digitalWrite(kTx, LOW);
+        break;
+    }
+    if (g_estado.modo == Modo::Testando) {
+        g_rodada_ok = g_cyd.autoteste(kTaxas[g_vez]) && g_rodada_ok;
+        if (++g_vez < 4) { return; }
+        g_vez = 0;
+        if (g_rodada_ok) {
+            g_estado.diag = Diag::Ok;
+        } else {
+            bool r[10];
+            g_cyd.pinos(r);
+        }
+        g_rodada_ok = true;
+    } else if (g_estado.modo == Modo::Medindo) {
+        const int32_t resta = int32_t(g_fim - millis());
+        if (resta <= 0) { para_local(); } else { g_estado.resta_s = uint32_t(resta + 999) / 1000u; }
+    }
+}
+
+#ifdef E83_CAPTURA
+bool captura_consome(char c)
+{
+    static int falta = 0;
+    static int32_t v = 0;
+    if (falta > 0) {
+        v = v * 10 + (c - '0');
+        if (--falta == 0) { g_toque_falso = v; }
+        return true;
+    }
+    if (c == 'S') { g_captura = true; return true; }
+    if (c == 'K') { falta = 6; v = 0; return true; }
+    return false;
+}
+#endif
 }  // namespace
 
 void setup()
@@ -151,13 +236,23 @@ void setup()
     tx_recessivo();
     Serial.setRxBufferSize(1024);
     Serial.setTxBufferSize(8192);
+    esp_log_level_set("*", ESP_LOG_NONE);   /* a serial e so do protocolo */
     Serial.begin(921600);
+    painel_inicia();
 }
 
 void loop()
 {
-    while (Serial.available() > 0) { g_proto.recebe(char(Serial.read())); }
-    if (!g_proto.aberto()) { return; }
+    while (Serial.available() > 0) {
+        const char c = char(Serial.read());
+#ifdef E83_CAPTURA
+        if (captura_consome(c)) { continue; }
+#endif
+        para_local();
+        g_proto.recebe(c);
+    }
+    if (!g_proto.aberto()) { cuida_local(); return; }
+    g_pedido = Pedido::Nenhum;
     twai_message_t m;
     for (int i = 0; i < 32 && twai_receive(&m, 0) == ESP_OK; ++i) {
         if (m.extd || m.rtr) { continue; }
@@ -165,6 +260,7 @@ void loop()
         q.id = m.identifier;
         q.dlc = m.data_length_code;
         memcpy(q.data, m.data, sizeof q.data);
+        ++g_estado.rx;
         g_proto.quadro(q);
     }
     cuida_bus_off();

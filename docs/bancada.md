@@ -168,6 +168,7 @@ Antes de carregar:
     | 3,3 V e GND | alimentação do **SN65HVD230** |
 
     TJA1050 e MCP2551 precisam de 5 V e de um divisor no RX: o ESP32 não aceita 5 V. Fontes públicas divergem sobre o GPIO22 no CN1 (ele também está no P3): conferir a serigrafia; o autoteste acusa e, se falhar, lê os pinos e aponta o fio suspeito. Antes de ligar à ECU: GND comum e, com tudo desligado, cerca de 60 Ω entre CANH e CANL.
+    **Tela e toque:** com o canal fechado, **Testar** repete o autoteste nas quatro taxas sem parar (aprovado = nenhuma falha em 30 s; uma rodada isolada pode passar por sorte) e **Medir** segura o sinal dominante por 20 s, para o multímetro no módulo. Os dois transmitem: só com a ECU desconectada. Com o canal aberto a tela mostra taxa, quadros e erros, e o PC tem sempre prioridade. A tela não apaga nem grava a ECU. Painel ILI9341 ou ST7789, escolhido pelo ID lido; `pio run -e cyd_captura` gera uma versão que devolve a imagem do painel ao PC.
   - **Pelo CAN funcionam a carga, o backup e a gravação.** A imagem de bancada (etapa 3) só responde pela serial; ver abaixo o que a substitui.
 - **Carga** (`mpc5565/tools/bam_load.py`, testado só contra um simulador):
   ```

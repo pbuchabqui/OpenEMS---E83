@@ -8,7 +8,13 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "src/diagnostico.h"
 #include "src/protocolo.h"
+
+constexpr bool kQueda[10] = {1, 1, 0, 1, 0, 1, 0, 0, 0, 1}, kLento[10] = {1, 1, 0, 1, 0}, kTxSolto[10] = {1, 1, 1, 1, 1, 1, 1},
+               kTrocados[10] = {1, 1, 1, 0, 0, 1, 0, 1, 0};
+static_assert(diagnostico(kQueda) == Diag::Queda && diagnostico(kLento) == Diag::Lento &&
+              diagnostico(kTxSolto) == Diag::TxSolto && diagnostico(kTrocados) == Diag::Trocados, "diagnostico da tela");
 
 struct Sim : Placa {
     int serial, can;
@@ -17,6 +23,7 @@ struct Sim : Placa {
     void fecha() override { taxa = 0u; }
     bool autoteste(uint32_t t) override { return t != 400000u; }
     void pinos(bool r[10]) override { r[0] = r[1] = r[3] = true; }
+    void luz(uint8_t) override {}
     void escreve(const char *p, size_t n) override
     {
         if (send(serial, p, n, MSG_NOSIGNAL) != ssize_t(n)) { std::exit(0); }

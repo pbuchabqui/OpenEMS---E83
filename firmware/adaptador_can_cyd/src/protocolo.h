@@ -5,6 +5,7 @@
  *   O | C        -> vazio | ?      abre | fecha
  *   tIIILdd..    -> z | BEL | ?    envia quadro padrao; BEL = fila cheia (sem '\r')
  *   A            -> A<n n n n>     autoteste em 200, 250, 400 e 500 kbit/s: 1 = passou (canal fechado)
+ *   L<0..255>    -> vazio | ?      brilho da tela
  *   P            -> P<n x 10>      diagnostico dos pinos (canal fechado): controlador sozinho, por dentro do chip; nivel lido no
  *                                  RX com TX alto e baixo, com pull-up e depois com pull-down; o mesmo com os pinos trocados; e
  *                                  1 se o RX volta ao repouso no meio de um dominante
@@ -26,6 +27,7 @@ struct Placa {
     virtual bool envia(const Quadro &q) = 0;
     virtual bool autoteste(uint32_t taxa) = 0;
     virtual void pinos(bool r[10]) = 0;
+    virtual void luz(uint8_t v) = 0;
     virtual void escreve(const char *p, size_t n) = 0;
 };
 
@@ -114,6 +116,15 @@ private:
             for (size_t i = 0u; i < 10u; ++i) { s[1u + i] = r[i] ? '1' : '0'; }
             s[11] = '\r';
             p_.escreve(s, 12u);
+            return;
+        }
+        case 'L': {
+            uint32_t v = 0u;
+            bool ok = n >= 2u && n <= 4u;
+            for (size_t i = 1u; ok && i < n; ++i) { ok = l_[i] >= '0' && l_[i] <= '9'; v = v * 10u + uint32_t(l_[i] - '0'); }
+            ok = ok && v <= 255u;
+            if (ok) { p_.luz(uint8_t(v)); }
+            aceita(ok);
             return;
         }
         case 't': envia(n); return;

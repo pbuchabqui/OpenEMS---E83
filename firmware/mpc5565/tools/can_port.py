@@ -134,6 +134,9 @@ class CydCan:
             raise CanPortError(f"diagnostico sem resposta valida: {line!r}")
         return line[1:].decode()
 
+    def light(self, level: int) -> None:
+        self._command(b"L%d" % level, "o adaptador nao aceitou o brilho")
+
     def close(self) -> None:
         try:
             self.port.write(b"C\r")   # solta o barramento e descarta quadros pendentes

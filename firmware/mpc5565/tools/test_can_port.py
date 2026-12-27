@@ -140,6 +140,11 @@ def autoteste():
     with Cyd(0) as e:
         assert e.can.self_test() == {200000: True, 250000: True, 400000: False, 500000: True}
         assert e.can.pins() == "1101000000"
+        e.can.light(0)
+        e.can.light(255)
+        for bad in (b"L", b"L256", b"L1x", b"L0001"):
+            e.can.port.write(bad + b"\r")
+            assert e.can._line(1.0) == b"?", bad
 
 
 def porta_errada():
