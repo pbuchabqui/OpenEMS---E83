@@ -130,7 +130,7 @@ class CydCan:
     def pins(self) -> str:
         self.port.write(b"P\r")
         line = self._line(3.0)
-        if line is None or len(line) != 10 or line[:1] != b"P" or set(line[1:]) - set(b"01"):
+        if line is None or len(line) != 11 or line[:1] != b"P" or set(line[1:]) - set(b"01"):
             raise CanPortError(f"diagnostico sem resposta valida: {line!r}")
         return line[1:].decode()
 
@@ -192,13 +192,16 @@ def open_can(port: str, bitrate: int, rx_id=None):
 
 
 def explain(pins: str) -> str:
-    """pins: controlador; RX com TX alto/baixo, com pull-up e com pull-down; o mesmo com os pinos trocados."""
-    direct, swapped = pins[1:5], pins[5:]
+    """pins: controlador; RX com TX alto/baixo, com pull-up e com pull-down; o mesmo com os pinos trocados;
+    1 no fim = o RX solta no meio de um dominante."""
+    direct, swapped, drops = pins[1:5], pins[5:9], pins[9] == "1"
     if pins[0] == "0":
         return "o controlador CAN do ESP32 falhou sozinho, sem depender dos fios: problema no firmware ou no chip"
     if direct == "1010":
-        return ("os fios e o transceiver respondem em baixa velocidade, mas nao nas taxas do CAN: falta terminacao entre CANH e "
-                "CANL (120 ohm), ou o modulo esta em modo lento")
+        if drops:
+            return ("os fios estao certos, mas o transceiver solta o barramento logo depois de aciona-lo: alimentacao fraca no modulo "
+                    "(contato de 3,3 V ou GND, fio longo, falta de capacitor) ou CI com defeito")
+        return "os fios respondem em baixa velocidade, mas nao nas taxas do CAN: conferir a terminacao e o modulo"
     if swapped == "1010":
         return "CTX e CRX estao trocados: CTX vai no GPIO22 e CRX no GPIO27"
     if direct == "1100":

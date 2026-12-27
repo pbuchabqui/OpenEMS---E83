@@ -5,8 +5,9 @@
  *   O | C        -> vazio | ?      abre | fecha
  *   tIIILdd..    -> z | BEL | ?    envia quadro padrao; BEL = fila cheia (sem '\r')
  *   A            -> A<n n n n>     autoteste em 200, 250, 400 e 500 kbit/s: 1 = passou (canal fechado)
- *   P            -> P<n x 9>       diagnostico dos pinos (canal fechado): controlador sozinho, por dentro do chip; nivel lido no
- *                                  RX com TX alto e baixo, com pull-up e depois com pull-down; e o mesmo com os pinos trocados
+ *   P            -> P<n x 10>      diagnostico dos pinos (canal fechado): controlador sozinho, por dentro do chip; nivel lido no
+ *                                  RX com TX alto e baixo, com pull-up e depois com pull-down; o mesmo com os pinos trocados; e
+ *                                  1 se o RX volta ao repouso no meio de um dominante
  * Quadro recebido chega como tIIILdd.. a qualquer momento, sempre numa linha inteira.
  */
 #pragma once
@@ -24,7 +25,7 @@ struct Placa {
     virtual void fecha() = 0;
     virtual bool envia(const Quadro &q) = 0;
     virtual bool autoteste(uint32_t taxa) = 0;
-    virtual void pinos(bool r[9]) = 0;
+    virtual void pinos(bool r[10]) = 0;
     virtual void escreve(const char *p, size_t n) = 0;
 };
 
@@ -107,12 +108,12 @@ private:
         }
         case 'P': {
             if (aberto_) { recusa(); return; }
-            bool r[9] = {};
+            bool r[10] = {};
             p_.pinos(r);
-            char s[11] = {'P'};
-            for (size_t i = 0u; i < 9u; ++i) { s[1u + i] = r[i] ? '1' : '0'; }
-            s[10] = '\r';
-            p_.escreve(s, 11u);
+            char s[12] = {'P'};
+            for (size_t i = 0u; i < 10u; ++i) { s[1u + i] = r[i] ? '1' : '0'; }
+            s[11] = '\r';
+            p_.escreve(s, 12u);
             return;
         }
         case 't': envia(n); return;

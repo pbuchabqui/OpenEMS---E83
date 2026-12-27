@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <driver/twai.h>
 #include <soc/gpio_sig_map.h>
+#include <soc/gpio_struct.h>
 #include <soc/io_mux_reg.h>
 #include <string.h>
 
@@ -48,21 +49,42 @@ void desliga()
     tx_recessivo();
 }
 
-/* Envia um quadro para si mesmo. interno: o RX do controlador le o proprio pino de TX, sem nada de fora. */
+/* Envia 20 quadros para si mesmo e exige todos: um so passa por sorte com o transceiver falhando. interno: o RX do
+ * controlador le o proprio pino de TX, sem nada de fora. */
 bool laco(uint32_t taxa, bool interno)
 {
-    bool ok = false;
-    if (liga(taxa, TWAI_MODE_NO_ACK, interno)) {
+    bool ok = liga(taxa, TWAI_MODE_NO_ACK, interno);
+    for (int n = 0; ok && n < 20; ++n) {
         twai_message_t m = {}, r = {};
         m.self = 1;
         m.identifier = 0x7FF;
         m.data_length_code = 8;
-        for (int i = 0; i < 8; ++i) { m.data[i] = uint8_t(0x11 * i + (taxa >> 12)); }
+        for (int i = 0; i < 8; ++i) { m.data[i] = uint8_t(0x11 * i + n); }
         ok = twai_transmit(&m, pdMS_TO_TICKS(50)) == ESP_OK && twai_receive(&r, pdMS_TO_TICKS(50)) == ESP_OK
              && r.identifier == m.identifier && memcmp(r.data, m.data, 8) == 0;
     }
     desliga();
     return ok;
+}
+
+/* true se o RX voltar ao repouso com o TX ainda em dominante, depois do primeiro 1 us. */
+bool dominante_cai()
+{
+    static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+    pinMode(kRx, INPUT);
+    tx_recessivo();
+    bool caiu = false;
+    for (int n = 0; n < 200 && !caiu; ++n) {
+        delayMicroseconds(200);
+        portENTER_CRITICAL(&mux);
+        GPIO.out_w1tc = 1u << kTx;
+        const uint32_t t0 = ESP.getCycleCount(), us = ESP.getCpuFreqMHz();
+        uint32_t t;
+        while ((t = ESP.getCycleCount() - t0) < 50u * us) { caiu = caiu || (t > us && ((GPIO.in >> kRx) & 1u) != 0u); }
+        GPIO.out_w1ts = 1u << kTx;
+        portEXIT_CRITICAL(&mux);
+    }
+    return caiu;
 }
 
 /* Corrente minima no pino que comanda: se os fios estiverem trocados, ele disputa com a saida do transceiver. */
@@ -100,11 +122,12 @@ struct Cyd : Placa {
     }
     /* O controlador le de volta os proprios bits pelo transceiver: prova os pinos, a ligacao e o CI. */
     bool autoteste(uint32_t taxa) override { return laco(taxa, false); }
-    void pinos(bool r[9]) override
+    void pinos(bool r[10]) override
     {
         r[0] = laco(500000u, true);
         niveis(kTx, kRx, r + 1);
         niveis(kRx, kTx, r + 5);
+        r[9] = dominante_cai();
         pinMode(kRx, INPUT);
         tx_recessivo();
     }

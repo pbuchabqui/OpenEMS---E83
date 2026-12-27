@@ -139,7 +139,7 @@ def taxas():
 def autoteste():
     with Cyd(0) as e:
         assert e.can.self_test() == {200000: True, 250000: True, 400000: False, 500000: True}
-        assert e.can.pins() == "110100000"
+        assert e.can.pins() == "1101000000"
 
 
 def porta_errada():
