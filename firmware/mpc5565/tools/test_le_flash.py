@@ -157,6 +157,19 @@ def chip_some():
         raises(r.ReadError, "reiniciado", e.backup)
 
 
+def vigia():
+    with Ecu() as e:
+        lines = []
+        assert r.watch(e.link, 0.01, lines.append) == 0 and "sem reiniciar" in lines[-1], lines
+        recv, left = e.link.recv, [6]
+
+        def dying(*a):
+            left[0] -= 1
+            return recv(*a) if left[0] > 0 else b""
+        e.link.recv = dying
+        assert r.watch(e.link, 1, lines.append) == 1 and "reiniciou" in lines[-1], lines
+
+
 def conteudo_suspeito():
     info = r.Info(0x55650010, SERIAL_BOOT, DISNEX, 0)
     assert r.assess(info, {"flash": FLASH, "shadow": SHADOW}, []) == []
@@ -197,7 +210,7 @@ def destino():
 
 def main() -> int:
     cases = [completo, respostas_ruins, resposta_atrasada, boot_pela_flash_invalida, bloqueada, boot_externo, ecc_ruim, leituras_diferentes,
-             chip_some, conteudo_suspeito, faixas, destino]
+             chip_some, vigia, conteudo_suspeito, faixas, destino]
     if VIA == "can":   # so o que depende do transporte; o resto e o mesmo codigo da serial
         cases = [respostas_ruins, resposta_atrasada, bloqueada, ecc_ruim, chip_some, faixas]
     failed = 0

@@ -199,6 +199,15 @@ void e83_test_ee_restore(uint32_t msr) { (void)msr; }
 
 static void test_tabela_e_shadow(void)
 {
+    /* RM Tabela 13-3: L0-L5, M0-M1, H0-H11. */
+    static const uint32_t rm[] = { 0x0, 0x4000, 0x10000, 0x1C000, 0x20000, 0x30000, 0x40000, 0x60000, 0x80000, 0xA0000, 0xC0000,
+                                   0xE0000, 0x100000, 0x120000, 0x140000, 0x160000, 0x180000, 0x1A0000, 0x1C0000, 0x1E0000, 0x200000 };
+    CHECK(e83_flash_blocks_count == 20u, "numero de blocos");
+    for (uint32_t i = 0u; i < 20u; ++i) {
+        CHECK(e83_flash_blocks[i].addr == rm[i] && e83_flash_blocks[i].size == rm[i + 1u] - rm[i], "bloco fora da Tabela 13-3");
+        CHECK(e83_flash_blocks[i].high == (i >= 8u) && e83_flash_blocks[i].lock_bit == (i < 6u ? i : i < 8u ? 10u + i : i - 8u),
+              "bit de trava fora das Tabelas 13-7/13-8");
+    }
     CHECK(e83_flasher_find_block(0x00000000u, 8u) != 0, "L0 nao achado");
     CHECK(e83_flasher_find_block(E83_NVM_BLOCK_A, 8u)->lock_bit == 4u, "L4 com bit errado");
     CHECK(e83_flasher_find_block(E83_NVM_BLOCK_B, 8u)->lock_bit == 5u, "L5 com bit errado");

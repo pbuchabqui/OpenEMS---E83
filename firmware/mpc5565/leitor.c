@@ -11,7 +11,6 @@
 #define SHADOW_BASE 0x00FFFC00u
 #define SHADOW_SIZE 0x400u
 #define BYTE_TIMEOUT_TB (500ull * E83_TB_PER_MS)
-#define SILENCE_TB (50ull * E83_TB_PER_MS)
 
 #ifdef E83_HOST_TEST
 #define REG(a) e83_test_reg(a)
@@ -39,19 +38,9 @@ static uint32_t load_le32(const uint8_t *p)
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-static bool rx_wait(const struct e83_leitor_link *l, uint8_t *b, uint64_t timeout)
-{
-    const uint64_t t0 = e83_tb_read();
-    while (!l->rx(b)) {
-        e83_leitor_service();
-        if (e83_tb_read() - t0 > timeout) { return false; }
-    }
-    return true;
-}
-
 /* Resposta em andamento: depois da primeira falha de envio o resto e descartado. */
 struct reply {
-    const struct e83_leitor_link *l;
+    const struct e83_byte_link *l;
     uint32_t crc;
     bool ok;
 };
@@ -67,7 +56,7 @@ static void put_le32(struct reply *r, uint32_t v)
     for (uint32_t i = 0u; i < 32u; i += 8u) { put(r, (uint8_t)(v >> i)); }
 }
 
-static struct reply reply_begin(const struct e83_leitor_link *l)
+static struct reply reply_begin(const struct e83_byte_link *l)
 {
     const struct reply r = { l, 0xFFFFFFFFu, l->tx('K') };
     return r;
@@ -88,7 +77,7 @@ static bool in_range(uint32_t addr, uint32_t len)
 
 static uint32_t flash_state(void) { return e83_leitor_flash_state(REG(E83_SIU_RSR_ADDR), REG(SIU_CCR_ADDR)); }
 
-static void cmd_info(const struct e83_leitor_link *l)
+static void cmd_info(const struct e83_byte_link *l)
 {
     struct reply r = reply_begin(l);
     put_le32(&r, REG(E83_SIU_MIDR_ADDR));
@@ -98,7 +87,7 @@ static void cmd_info(const struct e83_leitor_link *l)
     reply_end(&r);
 }
 
-static void cmd_read(const struct e83_leitor_link *l)
+static void cmd_read(const struct e83_byte_link *l)
 {
     static uint32_t data[E83_LEITOR_BLOCK / 4u];
     uint8_t map[E83_LEITOR_BLOCK / 64u] = {0};
@@ -106,17 +95,12 @@ static void cmd_read(const struct e83_leitor_link *l)
     uint32_t crc = 0xFFFFFFFFu;
     bool ok = true;
     for (uint32_t i = 0u; ok && i < sizeof f; ++i) {
-        ok = rx_wait(l, &f[i], BYTE_TIMEOUT_TB);
+        ok = e83_link_rx_wait(l, &f[i], BYTE_TIMEOUT_TB);
         if (ok && i < 8u) { crc = crc_add(crc, f[i]); }
     }
     const uint32_t addr = ok ? load_le32(f) : 0u, len = ok ? load_le32(f + 4) : 0u;
     if (!ok || ~crc != load_le32(f + 8) || !in_range(addr, len) || flash_state() != E83_LEITOR_FLASH_OK) {
-        /* O resto de um quadro recusado nao pode ser lido como comando. */
-        uint8_t b;
-        const uint64_t t0 = e83_tb_read();
-        while (e83_tb_read() - t0 < BYTE_TIMEOUT_TB && rx_wait(l, &b, SILENCE_TB)) {}
-        (void)l->tx('F');
-        l->flush();
+        e83_link_reject(l);
         return;
     }
     for (uint32_t i = 0u; i < len / 8u; ++i) {
@@ -134,7 +118,7 @@ static void cmd_read(const struct e83_leitor_link *l)
     reply_end(&r);
 }
 
-void e83_leitor_poll(const struct e83_leitor_link *l)
+void e83_leitor_poll(const struct e83_byte_link *l)
 {
     uint8_t cmd;
     if (!l->rx(&cmd)) { return; }

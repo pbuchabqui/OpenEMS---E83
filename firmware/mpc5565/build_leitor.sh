@@ -19,9 +19,9 @@ DEF="-DE83_XTAL_HZ=${E83_XTAL_HZ}u -DE83_UART_PADS_VERIFIED=$UART -DE83_CAN_PADS
 "$CC" $ARCH -Wa,-mregnames -x assembler-with-cpp -I. -DE83_RAM_BOOT -c crt0.S -o "$OUT/crt0.o"
 "$CC" $ARCH -std=c99 -Wall -Wextra -Werror -fno-builtin -fno-tree-loop-distribute-patterns -c rt.c -o "$OUT/rt.o"
 objs="$OUT/crt0.o $OUT/rt.o"
-src="leitor_main leitor clock intc timebase watchdog"
-[ "$UART" = 0 ] || src="$src uart"
-[ "$CAN" = 0 ] || src="$src leitor_can"
+src="leitor_main leitor byte_link clock intc timebase watchdog"
+[ "$UART" = 0 ] || src="$src uart byte_link_uart"
+[ "$CAN" = 0 ] || src="$src byte_link_can"
 for n in $src; do
     "$CC" $ARCH -std=c99 -Wall -Wextra -Werror -I. $DEF -c $n.c -o "$OUT/$n.o"
     objs="$objs $OUT/$n.o"

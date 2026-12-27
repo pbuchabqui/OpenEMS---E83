@@ -309,8 +309,9 @@ done
 
 # Imagem de backup (leitor.h) com o CAN ligado. A variante da serial e os testes comuns ficam no check.sh.
 f="-O2 -Wall -Wextra -Werror -DE83_HOST_TEST -DE83_XTAL_HZ=${XTAL}u -I$PORT -I$MPC -I$OE/src"
-"${HOSTCC:-gcc}" -std=c99 $f -c "$MPC/leitor.c" -o "$OUT/sim_lt.o" && "${HOSTCC:-gcc}" -std=c99 $f -c "$MPC/leitor_can.c" -o "$OUT/sim_ltc.o" \
-    && "$HOSTCXX" -std=c++17 $f -DSIM_CAN "$MPC/sim_leitor.cpp" "$MPC/boot_can_stream.cpp" "$OUT/sim_lt.o" "$OUT/sim_ltc.o" -o "$OUT/sim_leitor" \
+"${HOSTCC:-gcc}" -std=c99 $f -c "$MPC/leitor.c" -o "$OUT/sim_lt.o" && "${HOSTCC:-gcc}" -std=c99 $f -c "$MPC/byte_link_can.c" -o "$OUT/sim_ltc.o" \
+    && "${HOSTCC:-gcc}" -std=c99 $f -c "$MPC/byte_link.c" -o "$OUT/sim_bl.o" \
+    && "$HOSTCXX" -std=c++17 $f -DSIM_CAN "$MPC/sim_leitor.cpp" "$MPC/boot_can_stream.cpp" "$OUT/sim_lt.o" "$OUT/sim_ltc.o" "$OUT/sim_bl.o" -o "$OUT/sim_leitor" \
     && timeout 180 python3 "$MPC/tools/test_le_flash.py" can "$OUT/sim_leitor" || bad "programa de backup (le_flash.py) pelo CAN"
 "$HOSTCXX" -std=c++17 -O2 -Wall -Wextra -Werror "$MPC/../adaptador_can_cyd/sim_cyd.cpp" -o "$OUT/sim_cyd" \
     && timeout 120 python3 "$MPC/tools/test_can_port.py" "$OUT/sim_cyd" "$OUT/sim_leitor" || bad "backup pelo adaptador CYD"
@@ -322,6 +323,16 @@ if OPENEMS_COMMIT="$COMMIT" E83_XTAL_HZ=$XTAL CAN_PADS=1 UART_PADS=1 BUILD_DIR="
     echo "link-openems: leitor (CAN e serial): $(stat -c %s "${elf%.elf}.bin") B de 16384 (SRAM)"
 else
     bad "build_leitor.sh (CAN): $(grep -m3 -E 'error|ASSERT|overflow' "$OUT/leitor.log" | tr '\n' ' ')"
+fi
+
+# Imagem de gravacao com o CAN e a serial, a maior das que o BAM carrega.
+if OPENEMS_COMMIT="$COMMIT" E83_XTAL_HZ=$XTAL CAN_PADS=1 UART_PADS=1 WRITE_VERIFIED=1 ERASE_VERIFIED=1 BUILD_DIR="$OUT/gravador" \
+        "$MPC/build_bam_flasher.sh" > "$OUT/gravador.log" 2>&1; then
+    elf="$OUT/gravador/bam_flasher/e83_bam_flasher.elf"
+    audit_boot "bam_flasher (CAN e serial)" "$elf"
+    echo "link-openems: bam_flasher (CAN e serial): $(stat -c %s "${elf%.elf}.bin") B de 16384 (SRAM)"
+else
+    bad "build_bam_flasher.sh (CAN): $(grep -m3 -E 'error|ASSERT|overflow' "$OUT/gravador.log" | tr '\n' ' ')"
 fi
 
 # O simulador da falha de ignicao nao roda aqui (lento); so se confere que ainda compila.

@@ -361,7 +361,7 @@ done
 for combo in "0 0" "1 1"; do
     set -- $combo; w=$1; e=$2
     B="$OUT/bam_flasher_${w}_${e}/bam_flasher"
-    if ! E83_XTAL_HZ=$XTAL_CHECK UART_PADS=$w WRITE_VERIFIED=$w ERASE_VERIFIED=$e BUILD_DIR="$OUT/bam_flasher_${w}_${e}" \
+    if ! E83_XTAL_HZ=$XTAL_CHECK UART_PADS=1 WRITE_VERIFIED=$w ERASE_VERIFIED=$e BUILD_DIR="$OUT/bam_flasher_${w}_${e}" \
             ./build_bam_flasher.sh > "$OUT/bam_flasher_${w}_${e}.log" 2>&1; then
         bad "build_bam_flasher.sh (write=$w erase=$e): $(grep -m3 -E 'error|assert' "$OUT/bam_flasher_${w}_${e}.log" | tr '\n' ' ')"
         continue
@@ -376,13 +376,24 @@ for combo in "0 0" "1 1"; do
     bad_syms=$("$NM" "$elf" | awk '$3 ~ /^(fs_etpu|e83_etpu)/ { print $3 }')
     [ -z "$bad_syms" ] || bad "bam_flasher (write=$w erase=$e): codigo que nao devia estar na imagem: $bad_syms"
     [ -z "$("$NM" -u "$elf")" ] || bad "bam_flasher (write=$w erase=$e): simbolos indefinidos"
-    # Com UART_PADS=1 o e83_uart_init tem de tocar o eSCI A (0xFFFB0000); sem isso a imagem nao recebe comando.
+    # O e83_uart_init tem de tocar o eSCI A (0xFFFB0000); sem isso a imagem nao recebe comando.
     esci=$("$OBJDUMP" -d -M raw --no-show-raw-insn "$elf" | awk '/<e83_uart_init>:/ { p = 1; next } p && /^$/ { exit } p' \
         | grep -cE 'addis +r[0-9]+,0,-5$')
-    [ "$((esci > 0))" = "$w" ] || bad "bam_flasher (UART_PADS=$w): e83_uart_init com $esci referencias ao eSCI A"
+    [ "$esci" -gt 0 ] || bad "bam_flasher (write=$w erase=$e): e83_uart_init nao toca o eSCI A"
     audit "$elf" "$OUT/mnem_bam_flasher_${w}_${e}.txt"
     echo "check: bam_flasher (write=$w erase=$e): $n B na SRAM; $B/e83_bam_flasher.bin"
 done
+
+E83_XTAL_HZ=$XTAL_CHECK BUILD_DIR="$OUT/bam_flasher_mudo" ./build_bam_flasher.sh > /dev/null 2>&1 \
+    && bad "build_bam_flasher.sh aceitou os dois portoes em 0"
+for v in 1 0; do
+    hf="-O2 -Wall -Wextra -Werror -DE83_HOST_TEST -DE83_XTAL_HZ=${XTAL_CHECK}u -DE83_BAM_FLASH_WRITE_VERIFIED=$v -DE83_BAM_FLASH_ERASE_VERIFIED=$v -I."
+    for n in bam_flasher bam_flasher_cmd byte_link; do
+        cc -std=c99 $hf -c $n.c -o "$OUT/simf${v}_$n.o" || bad "$n.c (portoes $v) nao compila no PC"
+    done
+    c++ -std=c++17 $hf sim_bam_flasher.cpp "$OUT"/simf${v}_*.o -o "$OUT/sim_bam_flasher$v" || bad "sim_bam_flasher (portoes $v)"
+done
+timeout 90 python3 tools/test_bam_flash_sender.py "$OUT/sim_bam_flasher1" "$OUT/sim_bam_flasher0" || bad "test_bam_flash_sender"
 
 # 11. Carregador do BAM no PC (tools/bam_load.py), contra o simulador, com as imagens reais.
 python3 tools/test_bam_load.py "$OUT/bancada_1/bancada/e83_bancada.bin" "$OUT/bam_flasher_1_1/bam_flasher/e83_bam_flasher.bin" \
@@ -390,7 +401,8 @@ python3 tools/test_bam_load.py "$OUT/bancada_1/bancada/e83_bancada.bin" "$OUT/ba
 
 # 12. Imagem de leitura para backup (leitor.h), pela serial; a do CAN precisa do OpenEMS e fica no link_openems.sh.
 hf="-O2 -Wall -Wextra -Werror -DE83_HOST_TEST -DE83_XTAL_HZ=${XTAL_CHECK}u -I."
-cc -std=c99 $hf -c leitor.c -o "$OUT/sim_leitor.o" && c++ -std=c++17 $hf sim_leitor.cpp "$OUT/sim_leitor.o" -o "$OUT/sim_leitor" \
+cc -std=c99 $hf -c leitor.c -o "$OUT/sim_leitor.o" && cc -std=c99 $hf -c byte_link.c -o "$OUT/sim_byte_link.o" \
+    && c++ -std=c++17 $hf sim_leitor.cpp "$OUT/sim_leitor.o" "$OUT/sim_byte_link.o" -o "$OUT/sim_leitor" \
     && timeout 120 python3 tools/test_le_flash.py serial "$OUT/sim_leitor" || bad "test_le_flash (serial)"
 E83_XTAL_HZ=$XTAL_CHECK BUILD_DIR="$OUT/leitor_mudo" ./build_leitor.sh > /dev/null 2>&1 && bad "build_leitor.sh aceitou os dois portoes em 0"
 if E83_XTAL_HZ=$XTAL_CHECK UART_PADS=1 BUILD_DIR="$OUT/leitor_uart" ./build_leitor.sh > "$OUT/leitor.log" 2>&1; then

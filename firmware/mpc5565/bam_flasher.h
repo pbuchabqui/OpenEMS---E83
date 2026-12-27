@@ -5,19 +5,12 @@
  * Reaproveita a mesma sequencia de registradores do flash_nvm.c (RM 13.4.2.3/13.4.2.4: destrava, PGM/ERS +
  * interlock + EHV, espera DONE, confere PEG, destrava), so que parametrizada pelo bloco em vez de fixa em L4/L5.
  *
- * DOIS CONJUNTOS DE REGISTRADOR DE BLOQUEIO, pelo mesmo cruzamento com o driver de boot serial de codigo
- * aberto do RTEMS para a mesma familia de chip (MPC5553/5554/5566/5567 - a MPC5565 nao aparece nominalmente
- * la; a geometria de L4/L5 batendo exatamente com o que este projeto ja tinha confirmado via nvm_layout.h e
- * o motivo para confiar no resto, nao uma garantia por si so):
- *   - L0-L5 e M0/M1 (ate 0x0007_FFFF, 384 KB): LLOCK/MLOCK no par LMLR+SLMLR (os mesmos dois registradores
- *     redundantes do flash_nvm.c - o bloco so destrava se os DOIS concordarem, por seguranca).
- *   - HB0-HB11 (0x0008_0000-0x001F_FFFF, ~1,5 MB, onde fica a maior parte do codigo de verdade): HBLOCK no
- *     HLR, um registrador a mais (offset 0x08 no bloco de registradores da Flash, entre o LMLR e o SLMLR -
- *     achado cruzando a mesma fonte aberta com a senha de destrava que ela usa, 0xB2B22222), SEM par-sombra:
- *     o array alto nao tem um "SHLR" equivalente ao SLMLR, entao so um registrador decide.
- * Nenhum numero disto foi medido na placa real; os portoes (abaixo) continuam desligados por padrao
- * independente da tabela, e cobrem os dois conjuntos de registrador igual. */
+ * Dois conjuntos de registrador de bloqueio (RM 13.3.2.2 a 13.3.2.4):
+ *   - L0-L5 e M0/M1 (ate 0x0007_FFFF): LLOCK/MLOCK no par LMLR + SLMLR; so destrava se os dois concordarem.
+ *   - H0-H11 (0x0008_0000 em diante): HLOCK no HLR, senha propria, sem registrador secundario.
+ * Nada foi exercitado na placa: os portoes abaixo ficam desligados por padrao. */
 #pragma once
+#include "byte_link.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include "clock.h"   /* E83_NOEXCEPT */
@@ -92,6 +85,9 @@ struct e83_flasher_diag {
     uint32_t peg_failures;
 };
 extern volatile struct e83_flasher_diag e83_flasher_diag;
+
+/* Atende um comando do PC, se houver um pendente nesse link (bam_flasher_cmd.c). Chamar em laco. */
+void e83_flasher_poll(const struct e83_byte_link *l);
 
 #ifdef __cplusplus
 }

@@ -5,6 +5,7 @@ Nunca grava no chip. NAO testado com a placa: so contra o codigo da imagem no PC
 Uso:
     le_flash.py serial /dev/ttyUSB0 pasta_nova
     le_flash.py can /dev/ttyUSB0 pasta_nova      (adaptador CYD; ou can0 a 500 kbit/s, com SocketCAN)
+    le_flash.py serial|can <porta> --vigia 5     (sem ler a Flash: ve por 5 min se a placa reinicia sozinha)
 A pasta nao pode ficar num repositorio git: o backup traz a senha do chip e dados da GM. Nada e sobrescrito.
 Saida: 0 = backup completo; 1 = falhou; 2 = salvo, mas INCOMPLETO; 3 = Flash bloqueada pela censura.
 So o 0 libera pensar em apagar a Flash.
@@ -47,9 +48,9 @@ class SerialLink:
     def send(self, data: bytes) -> None:
         self.port.write(data)
 
-    def recv(self, n: int) -> bytes:
+    def recv(self, n: int, timeout: float = REPLY_S) -> bytes:
         """Ate n bytes; menos se o chip parar de falar."""
-        self.port.timeout = REPLY_S
+        self.port.timeout = timeout
         return self.port.read(n)
 
     def drain(self) -> None:
@@ -66,8 +67,8 @@ class CanLink:
     def send(self, data: bytes) -> None:
         self.link.send(data)
 
-    def recv(self, n: int) -> bytes:
-        while len(self.buf) < n and (part := self.link.recv(REPLY_S)):
+    def recv(self, n: int, timeout: float = REPLY_S) -> bytes:
+        while len(self.buf) < n and (part := self.link.recv(timeout)):
             self.buf += part
         out, self.buf = self.buf[:n], self.buf[n:]
         return out
@@ -218,25 +219,49 @@ def backup(link, out_dir: str, log=print, progress=lambda done, total: None) -> 
     return 2 if why else 0
 
 
+def watch(link, minutes: float, log=print) -> int:
+    """So pergunta quem e o chip, sem parar. Um reinicio apaga a imagem da SRAM e as respostas acabam."""
+    info = read_info(link)
+    log(f"chip: MIDR 0x{info.midr:08x}, RSR 0x{info.rsr:08x}, CCR 0x{info.ccr:08x}")
+    start = time.monotonic()
+    count = 0
+    while (elapsed := time.monotonic() - start) < 60 * minutes:
+        try:
+            if read_info(link) != info:
+                raise ReadError("a identificacao mudou no meio")
+        except ReadError as e:
+            log(f"parou de responder depois de {elapsed:.1f} s e {count} respostas: a placa provavelmente reiniciou ({e})")
+            return 1
+        count += 1
+    log(f"{count} respostas em {elapsed:.0f} s, sem reiniciar")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("via", choices=("serial", "can"))
     ap.add_argument("port", help="ex.: /dev/ttyUSB0; no CAN, o adaptador CYD ou can0")
-    ap.add_argument("out", help="pasta nova, fora de qualquer repositorio git")
+    ap.add_argument("out", nargs="?", help="pasta nova, fora de qualquer repositorio git")
+    ap.add_argument("--vigia", type=float, metavar="MIN", help="nao le a Flash: so ve se a placa reinicia")
     args = ap.parse_args()
+    if (args.out is None) == (args.vigia is None):
+        ap.error("indique a pasta do backup ou --vigia, um dos dois")
+
+    def run(link, out):
+        return watch(link, args.vigia) if out is None else backup(link, out, progress=progress)
 
     def progress(done, total):
         if done % (64 * 1024) == 0 or done == total:
             print(f"\r  {100 * done // total}%", end="\n" if done == total else "", flush=True)
 
     try:
-        out = check_output(args.out)
+        out = None if args.out is None else check_output(args.out)
         if args.via == "serial":
             import serial
             with serial.Serial(args.port, 115200, timeout=REPLY_S) as port:
-                return backup(SerialLink(port), out, progress=progress)
+                return run(SerialLink(port), out)
         with boot_can_update.open_can(args.port) as sock:
-            return backup(CanLink(sock), out, progress=progress)
+            return run(CanLink(sock), out)
     except Blocked as e:
         print(f"\nbloqueado: {e}", file=sys.stderr)
         return 3

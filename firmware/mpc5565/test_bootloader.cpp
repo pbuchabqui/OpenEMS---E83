@@ -94,8 +94,8 @@ bool e83_can_tx_idle(void) noexcept { return ++idle_after > 3u; }
 bool e83_can_stop(void) noexcept { ++stops; return true; }
 
 const struct e83_flash_block e83_flash_blocks[] = {
-    {0x00000000u, 0x4000u, 0u, false}, {0x4000u, 0x4000u, 1u, false}, {0x8000u, 0xC000u, 2u, false},
-    {0x14000u, 0xC000u, 3u, false}, {0x20000u, 0x10000u, 4u, false}, {0x30000u, 0x10000u, 5u, false},
+    {0x00000000u, 0x4000u, 0u, false}, {0x4000u, 0xC000u, 1u, false}, {0x10000u, 0xC000u, 2u, false},
+    {0x1C000u, 0x4000u, 3u, false}, {0x20000u, 0x10000u, 4u, false}, {0x30000u, 0x10000u, 5u, false},
     {0x40000u, 0x20000u, 16u, false}, {0x60000u, 0x20000u, 17u, false},
 };
 const uint32_t e83_flash_blocks_count = 8u;

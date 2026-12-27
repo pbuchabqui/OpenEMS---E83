@@ -8,9 +8,9 @@ Este repositório é público: o backup da GM, a senha, o VIN e dados de imobili
 
 | Falta | Trava |
 |---|---|
-| **Medir na placa real a tabela de blocos do `bam_flasher.c`** (L0-L5, M0/M1 e agora também HB0-HB11, cobrindo a Flash de 2 MB inteira): todo o mapa e os três registradores de bloqueio (LMLR/SLMLR e o HLR, achado por offset) vêm de cruzar com uma fonte aberta de terceiros, nunca medidos num chip de verdade | etapa 2.2 |
+| **Exercitar na placa a gravação e o apagamento do `bam_flasher.c`.** A tabela de blocos e os bits de trava vêm do RM (13.3.2), nunca foram usados num chip | etapa 2.4 |
 | **Serviço do watchdog externo (SBC).** Há só o gancho vazio `e83_sbc_service` (`mpc5565/bancada_main.c`): a placa pode reiniciar em ciclo (plano, 1.3) | etapa 3 |
-| **CAN e NVM na imagem de bancada** | etapas 4 e 5 |
+| **NVM na imagem de bancada** | etapa 5 |
 | **Pads de CRANK, CAM e SPARK.** `ECU_Hardware_Init` não os configura. `E83_PINOUT_CONFIRMADO` só cala um aviso, não configura pino | etapas 7 e 8 |
 | **Drivers de ETB, wastegate, GPIO, PWM e relés** (hoje HAL inerte) e o SPI dos drivers inteligentes, se a placa os usar | etapa 8 |
 | **Janela e amostragem de detonação** (`knock_window_open` não tem quem chame) | etapa 9 |
@@ -80,7 +80,7 @@ A meia-palavra baixa da censura (`0x00FF_FDE2`) é **independente** da alta: con
    tools/bam_load.py serial /dev/ttyUSB0 <cristal> /tmp/e83-build/leitor/e83_leitor.bin
    tools/le_flash.py serial /dev/ttyUSB0 ~/backup_e83_1
    ```
-   Pelo CAN com o CYD, trocar `serial` por `can`: a taxa muda sozinha. Com SocketCAN, passar o `can0` para 500 kbit/s entre a carga e a leitura (o `bam_load.py` mostra o comando). O programa lê tudo duas vezes, compara e confere se o conteúdo faz sentido. São minutos: sem o SBC inibido, a placa pode reiniciar no meio.
+   Pelo CAN com o CYD, trocar `serial` por `can`: a taxa muda sozinha. Com SocketCAN, passar o `can0` para 500 kbit/s entre a carga e a leitura (o `bam_load.py` mostra o comando). O programa lê tudo duas vezes, compara e confere se o conteúdo faz sentido. São minutos: sem o SBC inibido, a placa pode reiniciar no meio. Antes, `le_flash.py <via> <porta> --vigia 5` mostra se ela reinicia sozinha, sem ler a Flash.
 4. **Se o `bam_load.py` disser que a senha foi recusada** (o chip ecoa a senha e se cala), `0x00FF_FDE2` é `0x55AA` e a GM gravou uma senha própria de 64 bits, que não temos e **não há como adivinhar**. Este caminho termina aqui; o mesmo vale para o backup se a Flash estiver desabilitada.
 
 Passa (caminho B) se o `le_flash.py` terminar com "completo" (saída 0): duas leituras idênticas, nenhum trecho com erro de ECC, identificador de boot presente e *shadow block* coerente com a senha aceita. **"INCOMPLETO" não libera o apagamento.** Mesma ressalva do caminho A: prova a leitura, não a restauração.
@@ -95,12 +95,12 @@ Resta ler só o que a própria GM expõe pelo serviço de diagnóstico CAN (UDS 
 
 ### 2.4 Gravação do firmware novo, pelo mesmo caminho B (sem JTAG)
 
-Só depois do backup confirmado (acima). O caminho B que já provou aceitar carga e execução (2.2) serve também para **gravar** a Flash de verdade, sem precisar do depurador: uma imagem separada (`mpc5565/bam_flasher.h/.c/_main.c`) roda na SRAM e recebe, pela eSCI (gerar com `UART_PADS=1`, senão ela fica muda), um comando de cada vez — programar um trecho pequeno ou apagar um bloco inteiro — em vez de só reportar status. O lado do PC é `mpc5565/tools/bam_flash_sender.py`.
+Só depois do backup confirmado (acima). O caminho B que já provou aceitar carga e execução (2.2) serve também para **gravar** a Flash de verdade, sem precisar do depurador: uma imagem separada (`mpc5565/bam_flasher.h/.c/_main.c`) roda na SRAM e recebe, pela eSCI ou pelo CAN (gerar com `UART_PADS=1` e/ou `CAN_PADS=1`), um comando de cada vez — programar um trecho pequeno ou apagar um bloco inteiro — em vez de só reportar status. O lado do PC é `mpc5565/tools/bam_flash_sender.py`. Uso: `bam_flash_sender.py serial|can <porta> ping`, `erase <índice>` e `program <endereço> <arquivo>`.
 
 - **Dois portões, nenhum ligado por padrão** (`E83_BAM_FLASH_WRITE_VERIFIED` e `E83_BAM_FLASH_ERASE_VERIFIED`, nunca o mesmo portão — regra do caminho B de leitura, 2.2): com os dois em 0 a imagem responde `F` a tudo, sem tocar em registrador. Ligar só depois de confirmar na placa, com **um programa pequeno** (não um apagamento) num bloco conhecido, que o bit de bloco está certo — mesma ordem do `flash_nvm.h` para L4/L5.
-- **Alcança a Flash de 2 MB inteira na tabela (L0-L5, M0/M1 e HB0-HB11), mas nada disso foi medido na placa real.** O mecanismo (destravar, programar/apagar, travar de novo) é o mesmo do `flash_nvm.c`, generalizado por uma tabela de blocos (`e83_flash_blocks`). L4 e L5 têm o bit do registrador de bloqueio confirmado pelo próprio `nvm_layout.h`; todo o resto (L0-L3, M0/M1, HB0-HB11) vem de cruzar essa geometria já confirmada com um driver de código aberto de terceiros para a mesma família de chip (MPC5553/5554/5566/5567 — a E83 usa a variante MPC5565, que não aparece nominalmente nessa fonte) — bateu exatamente com L4/L5, o que dá confiança, mas não é garantia. L0-L5 e M0/M1 (até `0x0007_FFFF`) usam o par LMLR+SLMLR, os dois registradores redundantes que o `flash_nvm.c` já usa (só destrava se os dois concordarem); HB0-HB11 (`0x0008_0000` em diante, onde fica a maior parte do código de verdade) usam um **terceiro registrador**, o HLR — achado por offset (`0x08`, entre o LMLR e o SLMLR) cruzando a mesma fonte, com senha própria (`0xB2B22222`) e **sem par-sombra**: só ele decide, diferente do par de baixo.
+- **Alcança a Flash de 2 MB inteira** (L0–L5, M0/M1 e H0–H11), pela Tabela 13-3 do RM: L0 16 KB, L1 e L2 48 KB, L3 16 KB, L4 e L5 64 KB, os demais 128 KB. L0–L5 e M0/M1 usam o par LMLR + SLMLR; H0–H11 usam só o HLR, com senha própria. **Nada foi exercitado na placa.** Uma versão anterior trazia L1–L3 errados; hoje um teste compara a tabela com o RM.
 - **Nunca o *shadow block*:** recusado na faixa de endereço, nos dois portões, independente da tabela de blocos.
-- Protocolo simples (`bam_flasher_main.c`): `'S'` pinga, `'P' endereço tamanho dado crc` programa até 32 B (uma página) e devolve o crc do que foi lido de volta, `'E' índice crc` apaga um bloco inteiro pelo índice da tabela. O crc cobre também o endereço, o tamanho e o índice; um quadro inválido é descartado inteiro, para que o resto dele não seja lido como comando. Cada etapa é conferida por hash; o `bam_flash_sender.py` reenvia até três vezes antes de desistir.
+- Protocolo simples (`bam_flasher_cmd.c`): `'S'` pinga, `'P' endereço tamanho dado crc` programa até 32 B (uma página) e devolve o crc do que foi lido de volta, `'E' índice crc` apaga um bloco inteiro pelo índice da tabela. O crc cobre também o endereço, o tamanho e o índice; um quadro inválido é descartado inteiro, para que o resto dele não seja lido como comando. Cada etapa é conferida por hash; o `bam_flash_sender.py` reenvia até três vezes antes de desistir.
 
 ### 2.5 Bootloader de 2 estágios (atualizar sem BAM/JTAG depois da primeira gravação)
 
@@ -115,7 +115,7 @@ Um bootloader fixo em L0 (estágio 1) atualiza por CAN o OpenEMS, que fica de M0
       CAN_PADS=1 WRITE_VERIFIED=1 ERASE_VERIFIED=1 ./build_e83.sh     # UART_PADS=1 só com TXDA/RXDA confirmados
   ```
   Usar o valor **nominal** (7.999.850 Hz medidos são 8000000). Aceita 8, 10, 16 e 20 MHz. Sem o cristal, ou sem os três portões confirmados, ele recusa. Sensores analógicos, bicos e apagamento da NVM saem sempre desligados: cada um exige mudança de código ou medição antes (etapas 5, 6 e 8).
-- **Só gravar o bootloader depois que a imagem de bancada (etapa 3), gerada com o mesmo `E83_XTAL_HZ`, mostrar 1 s entre linhas no osciloscópio.** Com o cristal errado em L0 o CAN sai na taxa errada, e só BAM ou JTAG recuperam.
+- **Só gravar o bootloader depois de confirmar o cristal**, por um dos dois caminhos: a imagem de bancada (etapa 3), gerada com o mesmo `E83_XTAL_HZ`, mostrando 1 s entre linhas no osciloscópio; **ou**, pelo CAN, a carga aceita a cristal/40 e a imagem de leitura respondendo a 500 kbit/s (`le_flash.py can <porta> --vigia 5`), que mede cristal e PLL contra o relógio do adaptador. Com o cristal errado em L0 o CAN sai na taxa errada, e só BAM ou JTAG recuperam.
 - Nunca gravar um `.bin` do ELF inteiro: ele começa em `0x0` e passaria por cima do estágio 1 e da NVM. O `app_verificacao_8mhz.bin` do `link_openems.sh` também não é para gravar.
 - **Salto**: espera a última resposta sair, para o CAN e entrega o chip como num reset; o app refaz tudo, inclusive o FMPLL.
 - **Não prende a ECU**: 30 s sem comando válido e com app válido, salta. As esperas de TX têm limite e o bus-off é recuperado.
@@ -168,7 +168,7 @@ Antes de carregar:
     | 3,3 V e GND | alimentação do **SN65HVD230** |
 
     TJA1050 e MCP2551 precisam de 5 V e de um divisor no RX: o ESP32 não aceita 5 V. Fontes públicas divergem sobre o GPIO22 no CN1 (ele também está no P3): conferir a serigrafia; o autoteste acusa. Antes de ligar à ECU: GND comum e, com tudo desligado, cerca de 60 Ω entre CANH e CANL.
-  - **Pelo CAN funcionam a carga e o backup;** as imagens de bancada e de gravação ainda respondem apenas pela serial.
+  - **Pelo CAN funcionam a carga, o backup e a gravação.** A imagem de bancada (etapa 3) só responde pela serial; ver abaixo o que a substitui.
 - **Carga** (`mpc5565/tools/bam_load.py`, testado só contra um simulador):
   ```
   tools/bam_load.py serial /dev/ttyUSB0 <cristal em Hz> e83_bancada.bin --monitor

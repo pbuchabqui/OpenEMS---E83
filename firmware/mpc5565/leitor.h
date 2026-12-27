@@ -12,8 +12,9 @@
  * 'F' = quadro invalido, faixa recusada ou Flash desabilitada pela censura (estado).
  */
 #pragma once
-#include <stdbool.h>
 #include <stdint.h>
+
+#include "byte_link.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -29,20 +30,8 @@ enum {
 };
 uint32_t e83_leitor_flash_state(uint32_t rsr, uint32_t ccr);
 
-struct e83_leitor_link {
-    bool (*rx)(uint8_t *b);   /* false: nada recebido */
-    bool (*tx)(uint8_t b);    /* espera limitada; false: ninguem do outro lado, desiste da resposta */
-    void (*flush)(void);
-};
-
 /* Atende um comando, se houver um pendente nesse link. Chamar em laco, com MSR[EE] = 1 (leitura protegida). */
-void e83_leitor_poll(const struct e83_leitor_link *l);
-
-/* Quem linka fornece: kick no watchdog do nucleo e no externo. Chamada em toda espera. */
-void e83_leitor_service(void);
-
-/* leitor_can.c */
-extern const struct e83_leitor_link e83_leitor_can;
+void e83_leitor_poll(const struct e83_byte_link *l);
 
 #ifdef E83_HOST_TEST
 uint32_t e83_test_reg(uint32_t addr);

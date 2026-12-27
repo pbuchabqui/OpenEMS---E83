@@ -33,18 +33,13 @@
  * do DS para cada tamanho possivel de bloco M. */
 #define ERASE_TIMEOUT_TB(size) ((6000ull * TB_PER_MS) * (((uint64_t)(size) + 65535u) / 65536u))
 
-/* Tabela de blocos. Geometria e bit de todos: cruzados com o driver de boot serial de terceiros, codigo
- * aberto, para a mesma familia de chip (MPC5553/5554/5566/5567 - a MPC5565 nao aparece nominalmente la). Bate
- * exatamente com L4/L5 (64 KB cada, ja confirmados por este projeto via nvm_layout.h): e essa batida exata
- * que da confianca no resto, nao uma garantia por si so - nada disto foi medido na placa real.
- * L0-L5 (LLOCK) e M0/M1 (MLOCK, os 4 bits logo acima dos 16 do LLOCK) ficam no par LMLR+SLMLR, "bit da
- * posicao = indice do bloco no array", do jeito que o RM ja confirma para L4/L5. HB0-HB11 (HBLOCK) ficam no
- * HLR (bam_flasher.h), mesmo padrao de bit, mas registrador proprio e sem par-sombra. */
+/* Tabela de blocos: geometria da Tabela 13-3 do RM; bits de LLOCK, MLOCK e HLOCK das Tabelas 13-7 e 13-8. Nada disto
+ * foi exercitado na placa. */
 const struct e83_flash_block e83_flash_blocks[] = {
     { 0x00000000u, 0x00004000u, 0u, false },   /* L0: RCHW + vetor (mpc5565_e83.ld), 16 KB */
-    { 0x00004000u, 0x00004000u, 1u, false },   /* L1: livre, 16 KB */
-    { 0x00008000u, 0x0000C000u, 2u, false },   /* L2: livre, 48 KB */
-    { 0x00014000u, 0x0000C000u, 3u, false },   /* L3: livre, 48 KB */
+    { 0x00004000u, 0x0000C000u, 1u, false },   /* L1: livre, 48 KB */
+    { 0x00010000u, 0x0000C000u, 2u, false },   /* L2: livre, 48 KB */
+    { 0x0001C000u, 0x00004000u, 3u, false },   /* L3: livre, 16 KB */
     { E83_NVM_BLOCK_A, E83_NVM_BLOCK_SIZE, 4u, false },   /* L4 = E83_NVM_LSEL_A (nvm_layout.h), 64 KB */
     { E83_NVM_BLOCK_B, E83_NVM_BLOCK_SIZE, 5u, false },   /* L5 = E83_NVM_LSEL_B (nvm_layout.h), 64 KB */
     { 0x00040000u, 0x00020000u, 16u, false },  /* M0: 128 KB, MLOCK bit 0 = bit 16 do registrador */

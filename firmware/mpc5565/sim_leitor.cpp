@@ -1,4 +1,4 @@
-/* leitor.c (e, com SIM_CAN, leitor_can.c e boot_can_stream.cpp) de verdade no PC, para test_le_flash.py. A Flash e um
+/* leitor.c (e, com SIM_CAN, byte_link_can.c e boot_can_stream.cpp) de verdade no PC, para test_le_flash.py. A Flash e um
  * arquivo; o modelo vem do RM e nao prova o chip.
  * Uso: sim_leitor <fd> <flash+shadow.bin> <rsr> <ccr> [falha n]...
  *   ecc a: doubleword a com erro   dif a: a doubleword a muda a partir da segunda leitura
@@ -82,9 +82,10 @@ uint64_t e83_tb_read(void)
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (uint64_t(t.tv_sec) * 1000000000ull + uint64_t(t.tv_nsec)) * E83_TB_PER_US / 1000u;
 }
-void e83_leitor_service(void) { usleep(20); }
+void e83_link_service(void) { usleep(20); }
 void e83_wdt_kick(void) {}
 bool e83_can_tx_idle(void) { return true; }
+void e83_can_clock_ok(int) {}
 }
 
 #ifdef SIM_CAN
@@ -139,7 +140,7 @@ void sim_flush()
     }
     g_out.clear();
 }
-const e83_leitor_link e83_leitor_sim = { sim_rx, sim_tx, sim_flush };
+const e83_byte_link e83_leitor_sim = { sim_rx, sim_tx, sim_flush };
 }  // namespace
 #endif
 
@@ -158,14 +159,14 @@ int main(int argc, char **argv)
     if (f == nullptr || std::fread(g_mem.data(), 1u, g_mem.size(), f) != g_mem.size()) { return 9; }
     std::fclose(f);
 #ifdef SIM_CAN
-    e83_bootcan_init();
-    const e83_leitor_link &link = e83_leitor_can;
+    e83_link_can_init();
+    const e83_byte_link &link = e83_link_can;
 #else
-    const e83_leitor_link &link = e83_leitor_sim;
+    const e83_byte_link &link = e83_leitor_sim;
 #endif
     for (;;) {
         e83_leitor_poll(&link);
         g_block_reply = false;
-        e83_leitor_service();
+        e83_link_service();
     }
 }
