@@ -104,3 +104,24 @@ A E83 ainda não tem driver de DSPI nem eDMA, e a cache fica desligada.
 ## Cuidado na primeira gravação
 
 Ao sair do reset o clock do sistema é 1,5 vez o cristal (RM, capítulo do BAM). Com cristal de até 16 MHz isso fica abaixo dos 25 MHz da e605: um carregador que rode via BAM tem de subir o PLL antes de apagar ou gravar a Flash.
+
+## Workarounds de software (indice)
+
+Arquivo central: [`firmware/mpc5565/errata_workarounds.h`](../firmware/mpc5565/errata_workarounds.h).
+
+| Errata | Onde |
+|--------|------|
+| e605 | `errata_workarounds.h` (static assert), `flash_nvm.c`, `bam_flasher.c` |
+| e2181 | `clock.h` (`E83_PLL_PREDIV=0`), assert em `errata_workarounds.h` |
+| e1111 | `clock.c` (limpa LOLF apos LOCK) |
+| e1538 | `crt0.S` / `boot_defs.h` (ECC 80 KB) |
+| e1722 | `tools/bam_load.py` (teto SRAM-16) |
+| e224 | `tools/bam_load.py` (LENGTH VLE=0) |
+| e2279 | `tools/bam_load.py` (aviso), pull-up de hardware |
+| e2075 | NVM em L4/L5 64 KB |
+| e2424 / e1964 | `can_e83.cpp` |
+| e1741 / e652 | `adc_e83.cpp` |
+| e644 | roda 60-2; validar na bancada (ver `etpu_e83_cfg.h`) |
+| e1528 | procedimento de bancada (cargas desconectadas) |
+
+Incluir `errata_workarounds.h` em mains de bancada/flasher/leitor para herdar os static asserts.
