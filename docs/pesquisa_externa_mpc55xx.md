@@ -139,6 +139,42 @@ A busca esclareceu o fluxo comercial (manual Dimsport E83/E78 + patente do esque
   GMLAN de fábrica**, que lê a Flash pelo núcleo e **contorna a censura** (nosso `obd_backup.py`), se a E83
   expuser esse carregador. A operação "ID" não abre atalho novo para nós — reforça o plano do `bancada.md`.
 
+## 8. Paralelo E78/E39 (MPC5566) — a irmã mais documentada
+
+Levantado para comparar com a E83. Fontes: datasheet MPC5566 (NXP), kernel GPL
+`FL0WL0W/KernelMPC5566` (lido local, não copiado), pôster de memória MPC55xx.
+
+| | **E83 (MPC5565)** | **E78 / E39·E39A (MPC5566)** |
+|---|---|---|
+| Encapsulamento | 324 PBGA (pôster NXP) | **416 PBGA** |
+| SRAM | **80 KB** (`0x40000000`–`0x4001_3FFF`) | **128 KB** (`0x40000000`–`0x4001_FFFF`) |
+| Flash | 2 MB | **3 MB** |
+| Sinais de boot | `RSTCFG`=GPIO210, `BOOTCFG[0:1]`=GPIO211:212, `PLLCFG[0:1]`=GPIO208:209 | **idênticos** (mesmos GPIO; família pino/código compatível) |
+| Boot serial | `BOOTCFG=0b01` (Tab. 6-138) | igual |
+| Endereço do kernel na RAM | **desconhecido** (`E83_LOAD_ADDR`; `0x40014000` seria o fim da SRAM, inválido) | **E78 entra em `0x40014000`** (região de código 48 K até `0x4002_0000`); **E39/E39A entram em `0x40008000`** (44 K) |
+| CAN-A nos pads | CNTXA/CNRXA = GPIO83/84 = **PCR83/84** (era suposição) | kernel do E78 **restaura SIU PCR83/PCR84** antes de iniciar o FlexCAN |
+| Status na comunidade | ausente (sem dados) | kernel GPL pronto, lê/apaga/grava Flash por UDS sobre o carregador de fábrica |
+
+**O que o paralelo fixa para a E83:**
+1. **Pinos de boot: mesmos sinais/GPIO.** O procedimento de bancada da E83
+   (RSTCFG baixo + BOOTCFG[1] alto + CAN-A) é o mesmo do E78; muda só o **ball**
+   (E78 é 416 PBGA — tirar o ball exato do ball-map do datasheet MPC5566, §pinout;
+   o diagrama é figura, não extrai como tabela). Os GPIO conferem.
+2. **CAN em PCR83/PCR84 confirmado por segunda fonte.** O kernel do E78 religa
+   explicitamente SIU PCR83/PCR84 antes do FlexCAN (o carregador de fábrica devolve
+   esses pinos a GPIO). Isso corrobora, além do RM do 5565, a suposição que estava
+   em `openems_port/can_e83.cpp` (transceptor em PCR83/84). Continua a confirmar na
+   placa, mas agora com duas fontes concordando.
+3. **Endereço de carga: NÃO herdar do E78.** `0x40014000` é válido no E78 (128 KB de
+   SRAM, sobra até `0x40020000`) mas é o **fim exclusivo** dos 80 KB da E83 — por isso
+   `E83_LOAD_ADDR` é obrigatório e validado (`check_load`/linker com `#error`), nunca
+   fixo. O E39/E39A, também 128 KB, usa `0x40008000` — mais uma prova de que o endereço
+   é por ECU, não por família.
+4. **Detalhe de init do kernel do E78** (aplicável ao nosso leitor OBD): ele preserva a
+   SRAM fora das faixas que possui e **assume o mapeamento cache-inhibited que o BAM
+   deixou**; não transfere heap/stack/BSS zerados. Pista para o `E83_LOAD_ADDR` e para
+   não desmontar a máquina do carregador (ver risco do SBC em `bancada.md`).
+
 ## Fontes
 - NXP fact sheets MPC5565/MPC5566/MPC5567; datasheet MPC5565.
 - NXP AN4674 "Qorivva Boot Assist Module Application" (Rev 1, 06/2013).
