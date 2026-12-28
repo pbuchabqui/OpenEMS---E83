@@ -22,8 +22,8 @@ import sys
 import time
 
 import can_port
-from isotp import FRAME, IsoTp, IsoTpTimeout
-from uds import Uds, NegativeResponse
+from isotp import FRAME, IsoTp, IsoTpError, IsoTpTimeout
+from uds import Uds, UdsError, NegativeResponse
 
 
 def open_link(port: str, bitrate: int = 500000):
@@ -59,12 +59,43 @@ def request_seed(uds: Uds, level: int = 1):
     return bytes(resp[1:]), None
 
 
-def candidate_keys(seed: bytes, key_fn):
-    """Keys candidatas sem enviar nada: o seed como veio e com os bytes trocados (a ordem varia por ferramenta)."""
-    out = [("seed como veio", key_fn(seed))]
+def byte_orders(seed: bytes):
+    """Ordens de bytes a tentar no seed: como veio e, para seed de 2 bytes, invertido (varia por ferramenta).
+    Devolve pares (rotulo, seed_reordenado). Para seed maior nao adivinhamos: so a ordem como veio."""
+    out = [("seed como veio", seed)]
     if len(seed) == 2:
-        out.append(("seed com bytes trocados", key_fn(bytes(reversed(seed)))))
+        out.append(("seed com bytes trocados", bytes(reversed(seed))))
     return out
+
+
+def candidate_keys(seed: bytes, key_fn):
+    """Keys candidatas sem enviar nada, uma por ordem de bytes (ver byte_orders)."""
+    return [(rotulo, key_fn(s)) for rotulo, s in byte_orders(seed)]
+
+
+def try_unlock(uds: Uds, key_fn, level: int, seed: bytes):
+    """Tenta destravar com cada ordem de bytes, enviando a key (nao grava nada). Para cada candidata pede um SEED
+    NOVO (a ECU invalida a sessao de seguranca a cada troca de seed; reusar o primeiro seed daria 0x24). Devolve o
+    rotulo que destravou, ou None se nenhuma. So avanca para a proxima no 0x35 (key invalida); qualquer outro NRC
+    (0x36 tentativas excedidas, 0x33 acesso negado, ...) encerra, porque insistir so piora."""
+    ordens = byte_orders(seed)
+    for i, (rotulo, _s) in enumerate(ordens):
+        # security_access pede um seed NOVO a cada tentativa; aqui so aplicamos a ordem de bytes dessa candidata
+        def reorder(s, idx=i):
+            return byte_orders(s)[idx][1]
+        try:
+            unlocked = uds.security_access(lambda s: key_fn(reorder(s)), level=level)
+        except NegativeResponse as e:
+            if e.nrc == 0x35:
+                print("  key %s recusada: %s" % (rotulo, e))
+                continue
+            print("  parando no servico 0x27: %s" % e)
+            return None
+        if unlocked:
+            return rotulo
+        print("  a ECU ja estava destravada (seed zero)")
+        return rotulo
+    return None
 
 
 def _hex(b: bytes) -> str:
@@ -82,9 +113,15 @@ def main() -> int:
     ap.add_argument("--key-file", help="arquivo .py com key(seed)->bytes (diretorio privado); so mostra a key")
     ap.add_argument("--try-key", action="store_true", help="envia a key para ver se destrava (nao grava nada)")
     args = ap.parse_args()
+    if args.try_key and not args.key_file:
+        ap.error("--try-key exige --key-file (sem a funcao key(seed) nao ha o que enviar)")
 
     tx_id, rx_id = int(args.tx_id, 0), int(args.rx_id, 0)
-    link = open_link(args.port, args.bitrate)
+    try:
+        link = open_link(args.port, args.bitrate)
+    except OSError as e:
+        print("nao deu para abrir %s: %s" % (args.port, e), file=sys.stderr)
+        return 1
     try:
         if args.sniff > 0:
             print("escutando o barramento por %.0f s (passivo)..." % args.sniff)
@@ -111,19 +148,18 @@ def main() -> int:
             spec = importlib.util.spec_from_file_location("seedkey_externo", args.key_file)
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
-            cands = candidate_keys(seed, mod.key)
-            for rotulo, key in cands:
+            for rotulo, key in candidate_keys(seed, mod.key):
                 print("  key candidata (%s): %s" % (rotulo, _hex(key)))
             if args.try_key:
-                for rotulo, key in cands:
-                    try:
-                        uds.request(0x27, bytes([args.level + 1]) + bytes(key))
-                        print("  DESTRAVOU com a key %s. Guarde isto (diretorio privado)." % rotulo)
-                        return 0
-                    except NegativeResponse as e:
-                        print("  key %s recusada: %s" % (rotulo, e))
+                rotulo = try_unlock(uds, mod.key, args.level, seed)
+                if rotulo is not None:
+                    print("  DESTRAVOU com a key (%s). Guarde isto (diretorio privado)." % rotulo)
+                    return 0
                 print("  nenhuma candidata destravou; pode ser outro algoritmo (varrer a tabela, ver pesquisa privada)")
                 return 1
+    except (UdsError, IsoTpError, OSError) as e:
+        print("  falhou: %s" % e, file=sys.stderr)
+        return 1
     finally:
         close = getattr(link, "close", None)
         if close:

@@ -6,8 +6,10 @@ Duas fases, no mesmo barramento CAN que o CYD ja transporta (ou SocketCAN):
   2. Puxa a Flash pelo protocolo do leitor (le_flash), que contorna a censura por ler pelo nucleo.
 
 Depende do firmware da GM intacto e do seed/key de diagnostico. O seed/key NAO esta aqui: passe um arquivo que
-defina key(seed)->bytes (fica no diretorio privado). O endereco de carga e o contrato do carregador da E83 ainda
-NAO foram confirmados (0x40014000 e do E78/MPC5566, que tem 128 KB; a E83 tem 80 KB). NADA testado em ECU real.
+defina key(seed)->bytes (fica no diretorio privado). O endereco de carga (--load-addr) e obrigatorio e vem do
+carregador da E83, ainda NAO confirmado: o 0x40014000 do projeto da E78/MPC5566 (128 KB) e justamente o FIM da
+SRAM de 80 KB da E83, logo invalido aqui; gm_prog.check_load rejeita qualquer endereco fora da SRAM ou desalinhado.
+NADA testado em ECU real.
 """
 import argparse
 import importlib.util
@@ -18,8 +20,8 @@ import boot_can_update
 import can_port
 import gm_prog
 import le_flash
-from isotp import IsoTp
-from uds import Uds
+from isotp import IsoTp, IsoTpError
+from uds import Uds, UdsError
 
 
 def open_link(port: str, bitrate: int = 500000):
@@ -71,10 +73,15 @@ def main() -> int:
     def progress(done, total):
         print("\r  %d/%d KB" % (done // 1024, total // 1024), end="", file=sys.stderr, flush=True)
 
-    link = open_link(args.port, args.bitrate)
+    try:
+        link = open_link(args.port, args.bitrate)
+    except OSError as e:
+        print("nao deu para abrir %s: %s" % (args.port, e), file=sys.stderr)
+        return 1
     try:
         rc = obd_backup(link, image, key_fn, args.saida, load_addr, progress=progress)
-    except (le_flash.ReadError, le_flash.Blocked, boot_can_update.UpdateError, OSError) as e:
+    except (le_flash.ReadError, le_flash.Blocked, boot_can_update.UpdateError,
+            gm_prog.GmProgError, UdsError, IsoTpError, OSError) as e:
         print("\nfalhou:", e, file=sys.stderr)
         return 1
     finally:

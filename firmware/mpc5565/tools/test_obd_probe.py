@@ -60,6 +60,33 @@ def main():
     seen = obd_probe.sniff(_FrameFeed([0x7E8, 0x7E8, 0x120, 0x6F1]), 1.0)
     check(seen[0x7E8] == 2 and seen[0x120] == 1 and seen[0x6F1] == 1, "sniff conta os quadros por ID")
 
+    # try_unlock: a key certa destrava; cada tentativa consome um seed novo (a ECU exige)
+    la, lb = loop_pair()
+    ecu = EcuSim(lb, seed=b"\x12\x34")
+    ecu.start()
+    uds = Uds(IsoTp(la, tx_id=0x7E0, rx_id=0x7E8))
+    rotulo = obd_probe.try_unlock(uds, fake_key, 1, b"\x12\x34")
+    check(rotulo == "seed como veio" and ecu.unlocked, "try_unlock destrava com a ordem direta")
+    ecu.stop()
+
+    # try_unlock: ECU que calcula a key com os bytes trocados -> so a 2a candidata bate (com seed novo a cada vez)
+    la, lb = loop_pair()
+    ecu = EcuSim(lb, seed=b"\x12\x34", key_seed_reversed=True)
+    ecu.start()
+    uds = Uds(IsoTp(la, tx_id=0x7E0, rx_id=0x7E8))
+    rotulo = obd_probe.try_unlock(uds, fake_key, 1, b"\x12\x34")
+    check(rotulo == "seed com bytes trocados" and ecu.unlocked, "try_unlock cai para a 2a ordem de bytes")
+    ecu.stop()
+
+    # try_unlock: ECU que bloqueia por tentativas (0x36) encerra sem destravar
+    la, lb = loop_pair()
+    ecu = EcuSim(lb, seed=b"\x12\x34", max_key_tries=1)
+    ecu.start()
+    uds = Uds(IsoTp(la, tx_id=0x7E0, rx_id=0x7E8))
+    rotulo = obd_probe.try_unlock(uds, lambda s: b"\x00" * len(s), 1, b"\x12\x34")
+    check(rotulo is None and not ecu.unlocked, "try_unlock para no 0x36 (tentativas excedidas)")
+    ecu.stop()
+
     print("test_obd_probe: %d PASS, %d FAIL" % (PASS, FAIL))
     return 1 if FAIL else 0
 

@@ -147,12 +147,28 @@ for which in (0, 1):
         bam = Bam(8000000)
         refused(f"imagem de {len(image)} B", want, bam, links(bam)[which], image)
         check("nada enviado", bam.step == 1 and not bam.buf)
-    bam = Bam(8000000, greedy=True)
-    refused("byte extra corrompido", "byte extra", bam, links(bam)[which])
+
+# A sondagem do byte extra e SO serial: no CAN um quadro sem ACK e erro de barramento (ver CanLink.can_probe).
+# Serial: o BAM que continua esperando dados (greedy) ecoa o byte extra -> erro.
+bam = Bam(8000000, greedy=True)
+refused("byte extra corrompido (serial)", "byte extra", bam, b.SerialLink(Port(bam)))
+# CAN: a carga greedy NAO e sondada (nao ha quem confirme o quadro), entao a sonda nao a reprova aqui.
+bam = Bam(8000000, greedy=True)
+leftover = b.load(b.CanLink(Sock(bam), clock=lambda: bam.now), bytes(64), bam.xtal, clock=lambda: bam.now)
+check("CAN nao sonda o byte extra", leftover == b"")
+
+# Serial: se a imagem ja comeca a falar, o byte lido na sonda NAO se perde — load o devolve, e o monitor comeca a
+# primeira linha com ele. Antes, esse 1o caractere ('c') sumia e disparava o falso aviso de "linha inesperada".
 bam = Bam(8000000, greet=b"clk=vou_ligar_o_pll\n")
+port = Port(bam)
 try:
-    b.load(b.SerialLink(Port(bam)), bytes(64), bam.xtal, clock=lambda: bam.now)
-    check("imagem ja falando apos a carga", bam.running)
+    leftover = b.load(b.SerialLink(port), bytes(64), bam.xtal, clock=lambda: bam.now)
+    check("imagem ja falando: load devolve o byte lido", bam.running and leftover == b"c")
+    # a primeira linha do monitor comeca com o prefixo (sem invocar o laco infinito de monitor)
+    line = leftover
+    while not line.endswith(b"\n"):
+        line += port.read(1)
+    check("primeira linha remonta com o prefixo", line == b"clk=vou_ligar_o_pll\n")
 except b.LoadError as e:
     check("imagem ja falando apos a carga", False, str(e))
 bam = Bam(20000000)

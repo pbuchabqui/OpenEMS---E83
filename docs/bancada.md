@@ -67,7 +67,7 @@ Passa (caminho A) se as duas leituras forem idênticas. **Sem isso, não seguir 
 
 A meia-palavra baixa da censura (`0x00FF_FDE2`) é **independente** da alta: controla só o boot serial (`BOOTCFG` = boot serial), não o boot interno testado no caminho A. Por isso vale tentar mesmo com o caminho A bloqueado — mas só dá para saber o resultado testando.
 
-1. Preparar o boot serial como na etapa 3 e carregar a imagem mínima de bancada com o `tools/bam_load.py`. Ela já prova, sozinha, se o BAM aceita carga e execução nesse módulo, sem tocar na Flash: confere o eco de cada byte e envia um byte extra ao fim para verificar se o contador de tamanho do BAM parou de esperar dados (O'Flynn 2020/937, 4.1).
+1. Preparar o boot serial como na etapa 3 e carregar a imagem mínima de bancada com o `tools/bam_load.py`. Ela já prova, sozinha, se o BAM aceita carga e execução nesse módulo, sem tocar na Flash: confere o eco de cada byte e, **só pela serial**, envia um byte extra ao fim para verificar se o contador de tamanho do BAM parou de esperar dados (O'Flynn 2020/937, 4.1); pelo CAN essa sonda não roda, porque um quadro sem quem o confirme (ACK) é erro de barramento, não sinal do BAM.
 2. **Se carregar e rodar,** a senha pública do RM foi aceita, o que cabe em dois casos com consequências opostas (RM, Tabela 15-3):
    - `0x00FF_FDE2 = 0x55AA`: o chip comparou com a senha gravada na Flash, e a GM deixou a de fábrica. **Flash habilitada**: dá para fazer o backup.
    - `0x00FF_FDE2 ≠ 0x55AA`: o chip comparou com a senha pública. **Flash desabilitada**: a carga funciona, mas o backup por este caminho não.

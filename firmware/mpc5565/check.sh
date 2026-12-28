@@ -430,6 +430,14 @@ timeout 60 python3 tools/test_gm_prog.py || bad "test_gm_prog"
 timeout 60 python3 tools/test_obd_backup.py || bad "test_obd_backup"
 timeout 60 python3 tools/test_obd_probe.py || bad "test_obd_probe"
 
+# Guarda do endereco de carga do caminho OBD (mpc5565_e83_obd.ld.in): so o preprocessamento, rapido. Um endereco
+# valido passa; o padrao da E78 (0x40014000 = fim da SRAM da E83) e um desalinhado param no #error antes do .ld.
+ld_ok() { "$CC" -E -P -undef -x c -DE83_LOAD_ADDR="$1" mpc5565_e83_obd.ld.in -o /dev/null 2>/dev/null; }
+ld_ok 0x40008000 || bad "obd.ld: endereco de carga valido (0x40008000) foi recusado"
+! ld_ok 0x40014000 || bad "obd.ld: 0x40014000 (fim da SRAM da E83) foi aceito como endereco de carga"
+! ld_ok 0x40008004 || bad "obd.ld: endereco desalinhado (0x40008004) foi aceito"
+! ld_ok 0x3FFFFFF8 || bad "obd.ld: endereco abaixo da SRAM (0x3FFFFFF8) foi aceito"
+
 # Recusas do ../build_e83.sh (imagens de gravar), cada uma pelo motivo certo e antes de compilar. O ultimo campo e o
 # trecho esperado da mensagem; os cristais validos param so na falta do OPENEMS_DIR.
 recusa() {

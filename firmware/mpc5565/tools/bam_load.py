@@ -49,6 +49,7 @@ def watchdog_s(xtal: int) -> float:
 
 class SerialLink:
     chunk = 1
+    can_probe = True        # a serial deixa ler o eco (ou a falta dele) do byte extra sem efeito colateral
 
     def __init__(self, port):
         self.port = port
@@ -62,6 +63,7 @@ class SerialLink:
 
 class CanLink:
     chunk = 8
+    can_probe = False       # no CAN, um quadro sem quem confirme (ACK) e erro de barramento; nao sondar por aqui
 
     def __init__(self, sock, clock=time.monotonic):
         self.sock = sock
@@ -89,17 +91,22 @@ def check_image(image: bytes) -> None:
                         "Este programa so carrega imagens da SRAM (bancada, bam_flasher), nao o app")
 
 
-def probe_overrun(link) -> None:
-    """Um byte extra depois dos N dados: o BAM deve parar de ecoar. Se ecoar o byte, o contador
-    de tamanho do protocolo pode estar corrompido (O'Flynn, ePrint 2020/937, 4.1). Outro retorno
-    nao e eco: e a propria imagem ja falando na serial/CAN."""
-    if link.exchange(3, PROBE_BYTE) == PROBE_BYTE:
+def probe_overrun(link) -> bytes:
+    """Um byte extra depois dos N dados: o BAM deve parar de ecoar. Se ecoar o byte, o contador de tamanho do
+    protocolo pode estar corrompido (O'Flynn, ePrint 2020/937, 4.1), e isso e erro. Qualquer outro retorno NAO e
+    eco: e a propria imagem ja falando na serial. Devolve esses bytes, para quem chamou nao os perder (o monitor
+    comeca a primeira linha com eles). So faz sentido na serial: no CAN um quadro sem ACK e erro de barramento."""
+    got = link.exchange(3, PROBE_BYTE)
+    if got == PROBE_BYTE:
         raise LoadError("o chip ainda esperava dados depois dos N bytes do cabecalho (ecoou o byte extra): "
                         "o contador de tamanho do BAM pode estar corrompido. " + REDO)
+    return got
 
 
 def load(link, image: bytes, xtal: int, clock=time.monotonic, progress=lambda done, total: None,
-         probe=True) -> None:
+         probe=True) -> bytes:
+    """Carrega a imagem pelo BAM. Devolve os bytes lidos na sondagem do byte extra (vazio se nao sondou ou nada
+    veio): sao o comeco do que a imagem ja esteja falando na serial."""
     check_image(image)
     limit = watchdog_s(xtal) * WDT_MARGIN
 
@@ -128,16 +135,18 @@ def load(link, image: bytes, xtal: int, clock=time.monotonic, progress=lambda do
         raise LoadError(f"adaptador lento: a carga levaria {estimate:.0f} s e o watchdog do chip permite {limit:.0f} s com "
                         f"folga. Nenhum dado foi enviado. Num FTDI, baixar o latency_timer para 1 ms. {REDO}")
     send(3, image, lambda i: f"o chip parou de responder no byte {i} de {len(image)} (reinicio?). {REDO}")
-    if probe:
-        probe_overrun(link)
+    if probe and getattr(link, "can_probe", False):
+        return probe_overrun(link)
+    return b""
 
 
-def monitor(port, out=sys.stdout) -> None:
-    """Primeira linha da imagem de bancada na taxa do BAM; as seguintes em 115200 (bancada.h)."""
+def monitor(port, out=sys.stdout, prefix: bytes = b"") -> None:
+    """Primeira linha da imagem de bancada na taxa do BAM; as seguintes em 115200 (bancada.h). prefix: bytes ja
+    lidos na sondagem do byte extra, que sao o comeco dessa primeira linha (senao o primeiro caractere se perde)."""
     def show(data):
         out.write(data.decode("ascii", "replace"))
         out.flush()
-    line = b""
+    line = prefix
     end = time.monotonic() + 3.0
     while not line.endswith(b"\n") and time.monotonic() < end:
         line += port.read(1)
@@ -182,10 +191,10 @@ def main() -> int:
                 except (OSError, ValueError, AttributeError, NotImplementedError):
                     pass
                 print(f"serial a {port.baudrate} baud")
-                load(SerialLink(port), image, args.xtal, progress=progress)
+                leftover = load(SerialLink(port), image, args.xtal, progress=progress)
                 print("carga completa; o eco confere")
                 if args.monitor:
-                    monitor(port)
+                    monitor(port, prefix=leftover)
         else:
             with can_port.open_can(args.port, can_bitrate(args.xtal)) as sock:
                 print(f"CAN a {can_bitrate(args.xtal)} bit/s")

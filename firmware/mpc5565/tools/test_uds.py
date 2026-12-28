@@ -75,10 +75,10 @@ def main():
         check(True, "teto de respostas fora de contexto")
 
     # execute tolera o carregador saltar sem responder, mas ainda falha num 7F explicito
-    gm_prog.execute(Uds(_FakeTp([])))
+    gm_prog.execute(Uds(_FakeTp([])), 0x40008000)
     check(True, "execute tolera ausencia de resposta")
     try:
-        gm_prog.execute(Uds(_FakeTp([bytes([0x7F, 0x36, 0x31])])))
+        gm_prog.execute(Uds(_FakeTp([bytes([0x7F, 0x36, 0x31])])), 0x40008000)
         check(False, "execute deveria falhar num 7F")
     except NegativeResponse:
         check(True, "execute falha num 7F explicito")
@@ -86,7 +86,7 @@ def main():
     # 0x78 (pendente) no meio: a request deve esperar o positivo
     uds, ecu = novo(pending_once=True)
     gm_prog.unlock(uds, fake_key)
-    gm_prog.upload_kernel(uds, b"\x01\x02\x03\x04")
+    gm_prog.upload_kernel(uds, b"\x01\x02\x03\x04", 0x40008000)
     check(ecu.ram_image() == b"\x01\x02\x03\x04", "resposta pendente (0x78) tratada")
     ecu.stop()
 

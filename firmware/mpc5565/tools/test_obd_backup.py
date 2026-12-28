@@ -6,8 +6,12 @@ import shutil
 import sys
 import tempfile
 
+import boot_can_update
+import gm_prog
 import le_flash
 import obd_backup
+from isotp import IsoTpError
+from uds import UdsError
 from sim_ecu import EcuSim, fake_key, loop_pair
 
 PASS = FAIL = 0
@@ -68,13 +72,25 @@ def main():
             check(True, "Flash censurada (state=1) tratada como bloqueada")
         ecu.stop()
 
-        # key errada: a fase 1 falha antes de qualquer leitura
+        # key errada: a fase 1 falha antes de qualquer leitura, com um erro que o main() trata (nada de traceback)
+        caught = (le_flash.ReadError, le_flash.Blocked, boot_can_update.UpdateError,
+                  gm_prog.GmProgError, UdsError, IsoTpError, OSError)
         link, ecu = novo(regions)
         try:
-            obd_backup.load_reader(link, b"\x01" * 100, lambda s: b"\x00" * len(s), LOAD_ADDR, settle=0)
+            obd_backup.load_reader(link, b"\x01" * 104, lambda s: b"\x00" * len(s), LOAD_ADDR, settle=0)
             check(False, "key errada deveria falhar")
-        except Exception:  # noqa: BLE001
-            check(not ecu.started, "key errada barrou antes de subir o leitor")
+        except caught:
+            check(not ecu.started, "key errada barrou antes de subir o leitor (erro tratado pelo main)")
+        ecu.stop()
+
+        # endereco de carga invalido: barrado antes de destravar/calar o barramento
+        link, ecu = novo(regions)
+        try:
+            obd_backup.load_reader(link, b"\x01" * 104, fake_key, 0x40014000, settle=0)
+            check(False, "endereco invalido deveria falhar")
+        except gm_prog.GmProgError:
+            check(not ecu.unlocked and ecu.session == 1 and not ecu.ram,
+                  "endereco invalido barrado antes de tocar na ECU")
         ecu.stop()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

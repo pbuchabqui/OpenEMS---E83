@@ -50,7 +50,8 @@ def fake_key(seed: bytes) -> bytes:
 
 class EcuSim(threading.Thread):
     def __init__(self, link, *, seed=b"\x12\x34", delay_once=False, pending_once=False, no_a5=True,
-                 regions=None, midr=0x55650000, rsr=0, ccr=0, leitor_state=0):
+                 regions=None, midr=0x55650000, rsr=0, ccr=0, leitor_state=0, max_key_tries=0,
+                 key_seed_reversed=False):
         super().__init__(daemon=True)
         self.link = link
         self.tp = IsoTp(link, tx_id=0x7E8, rx_id=0x7E0)
@@ -58,8 +59,14 @@ class EcuSim(threading.Thread):
         self.delay_once = delay_once      # primeira tentativa de seed responde 0x37
         self.pending_once = pending_once  # o primeiro 0x34 responde 0x78 antes do positivo
         self.no_a5 = no_a5                # nao responde ao 0xA5 (como ECUs reais fazem)
+        self.max_key_tries = max_key_tries  # 0 = sem limite; >0 responde 0x36 depois de tantas keys erradas
+        # ECU que calcula a key a partir do seed com os bytes trocados (forca a ferramenta a inverter a ordem)
+        self.key_seed_reversed = key_seed_reversed
+        self.key_tries = 0
+        self.seed_issued = False          # a key so vale depois de um seed novo (senao 0x24, fora de sequencia)
         self.unlocked = False
         self.ram = {}                     # endereco -> byte, escrito pelo TransferData
+        self.block_addrs = []             # base de cada bloco de TransferData (para conferir alinhamento)
         self.entry = None
         self.started = False              # recebeu o execute (0x36 80)
         self.session = 1
@@ -93,13 +100,21 @@ class EcuSim(threading.Thread):
                 if self.delay_once:
                     self.delay_once = False
                     return bytes([0x7F, 0x27, 0x37])
+                if self.max_key_tries and self.key_tries >= self.max_key_tries:
+                    return bytes([0x7F, 0x27, 0x36])   # tentativas excedidas: bloqueado ate o tempo passar
+                self.seed_issued = True
                 if self.unlocked:
                     return bytes([0x67, level]) + bytes(len(self.seed))
                 return bytes([0x67, level]) + self.seed
-            # envio de key
-            if bytes(data[1:]) == fake_key(self.seed):
+            # envio de key: so vale logo depois de um seed (a sessao de seguranca e consumida a cada tentativa)
+            if not self.seed_issued:
+                return bytes([0x7F, 0x27, 0x24])        # fora de sequencia
+            self.seed_issued = False
+            esperado = fake_key(bytes(reversed(self.seed)) if self.key_seed_reversed else self.seed)
+            if bytes(data[1:]) == esperado:
                 self.unlocked = True
                 return bytes([0x67, level])
+            self.key_tries += 1
             return bytes([0x7F, 0x27, 0x35])
         if sid == 0x28:
             return bytes([0x68])
@@ -123,6 +138,7 @@ class EcuSim(threading.Thread):
                 self.pending_once = False
                 self.tp.send(bytes([0x7F, 0x36, 0x78]))
             addr = struct.unpack(">I", data[1:5])[0]
+            self.block_addrs.append(addr)
             for i, b in enumerate(data[5:]):
                 self.ram[addr + i] = b
             return bytes([0x76, 0x00])
