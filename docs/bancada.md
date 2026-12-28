@@ -67,7 +67,7 @@ Passa (caminho A) se as duas leituras forem idênticas. **Sem isso, não seguir 
 
 A meia-palavra baixa da censura (`0x00FF_FDE2`) é **independente** da alta: controla só o boot serial (`BOOTCFG` = boot serial), não o boot interno testado no caminho A. Por isso vale tentar mesmo com o caminho A bloqueado — mas só dá para saber o resultado testando.
 
-1. Preparar o boot serial como na etapa 3 e carregar a imagem mínima de bancada com o `tools/bam_load.py`. Ela já prova, sozinha, se o BAM aceita carga e execução nesse módulo, sem tocar na Flash.
+1. Preparar o boot serial como na etapa 3 e carregar a imagem mínima de bancada com o `tools/bam_load.py`. Ela já prova, sozinha, se o BAM aceita carga e execução nesse módulo, sem tocar na Flash: confere o eco de cada byte e envia um byte extra ao fim para verificar se o contador de tamanho do BAM parou de esperar dados (O'Flynn 2020/937, 4.1).
 2. **Se carregar e rodar,** a senha pública do RM foi aceita, o que cabe em dois casos com consequências opostas (RM, Tabela 15-3):
    - `0x00FF_FDE2 = 0x55AA`: o chip comparou com a senha gravada na Flash, e a GM deixou a de fábrica. **Flash habilitada**: dá para fazer o backup.
    - `0x00FF_FDE2 ≠ 0x55AA`: o chip comparou com a senha pública. **Flash desabilitada**: a carga funciona, mas o backup por este caminho não.
@@ -84,6 +84,8 @@ A meia-palavra baixa da censura (`0x00FF_FDE2`) é **independente** da alta: con
 4. **Se o `bam_load.py` disser que a senha foi recusada** (o chip ecoa a senha e se cala), `0x00FF_FDE2` é `0x55AA` e a GM gravou uma senha própria de 64 bits, que não temos e **não há como adivinhar**. Este caminho termina aqui; o mesmo vale para o backup se a Flash estiver desabilitada.
 
 Passa (caminho B) se o `le_flash.py` terminar com "completo" (saída 0): duas leituras idênticas, nenhum trecho com erro de ECC, identificador de boot presente e *shadow block* coerente com a senha aceita. **"INCOMPLETO" não libera o apagamento.** Mesma ressalva do caminho A: prova a leitura, não a restauração.
+
+> **Senha aceita não é Flash liberada (O'Flynn, *BAM BAM!! On Reliability of EMFI for in-situ Automotive ECU Attacks*, ePrint 2020/937, §5.3):** num ataque por EMFI antes do fim do eco da senha, o BAM passa a aceitar a senha pública (~48% de aceitação) mas continua censurado — nenhum código carregado chega a rodar. Por isso a prova do caminho B é `DISNEX` + leitura real da Flash em `le_flash.py`, nunca o eco da senha ou o aceite da carga. O mesmo paper confirma o protocolo de 8 bytes de senha + 8 de cabeçalho + N dados (§2.1), os endereços do *shadow block* (`0xFFFDD8` senha privada, `0xFFFDE0` censura, `0xFFFDE2` fonte da senha serial; §4.1) e a impossibilidade de desbloquear por EMFI a configuração de senha pública (§5.2) — o que faz dos caminhos abaixo o fallback correto, sem investir em equipamento de EMFI. Para endurecimento futuro da nossa própria imagem, §5.4 recomenda censurar com senha pública (`0xFFFDE0`/`0xFFFDE2` = `0xFFFF`, `0xFFFDD8` = `0xFFFF` + aleatório), o que por sua vez desabilita o acesso à Flash pelo carregador BAM e deixa o bootloader CAN de 2 estágios (2.5) como única via de atualização. Hoje não tocamos no *shadow block*.
 
 ### 2.3 Se A e B falharem os dois
 

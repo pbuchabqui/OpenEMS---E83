@@ -11,8 +11,9 @@ import bam_load as b  # noqa: E402
 
 
 class Bam:
-    def __init__(self, xtal, password=b.PASSWORD, dead=False):
+    def __init__(self, xtal, password=b.PASSWORD, dead=False, greedy=False, greet=b""):
         self.xtal, self.password, self.dead = xtal, password, dead
+        self.greedy, self.greet = greedy, greet
         self.now = 0.0
         self.deadline = b.watchdog_s(xtal)
         self.buf = b""
@@ -37,8 +38,10 @@ class Bam:
             self.addr, size = struct.unpack(">II", self.buf)
             self.vle, self.size = size >> 31, size & 0x7FFFFFFF
             self.step, self.buf = 3, b""
-        elif self.step == 3 and len(self.buf) == self.size:
-            self.sram, self.running = self.buf, True
+        elif self.step == 3 and (self.greedy or len(self.buf) >= self.size):
+            if not self.greedy:
+                self.sram, self.running = self.buf, True
+            self.buf = b""
         return data
 
 
@@ -57,6 +60,9 @@ class Port:
         if echo and self.count == self.corrupt_at:
             echo = bytes([echo[0] ^ 0x10])
         self.rx += echo
+        if self.bam.running and self.bam.greet:
+            self.rx += self.bam.greet
+            self.bam.greet = b""
 
     def read(self, n):
         self.bam.now += 20 / b.serial_baud(self.bam.xtal) + self.latency
@@ -141,6 +147,14 @@ for which in (0, 1):
         bam = Bam(8000000)
         refused(f"imagem de {len(image)} B", want, bam, links(bam)[which], image)
         check("nada enviado", bam.step == 1 and not bam.buf)
+    bam = Bam(8000000, greedy=True)
+    refused("byte extra corrompido", "byte extra", bam, links(bam)[which])
+bam = Bam(8000000, greet=b"clk=vou_ligar_o_pll\n")
+try:
+    b.load(b.SerialLink(Port(bam)), bytes(64), bam.xtal, clock=lambda: bam.now)
+    check("imagem ja falando apos a carga", bam.running)
+except b.LoadError as e:
+    check("imagem ja falando apos a carga", False, str(e))
 bam = Bam(20000000)
 refused("adaptador lento", "Nenhum dado foi enviado", bam, b.SerialLink(Port(bam, latency=0.016)), bytes(8192))
 check("adaptador lento: sem dados", bam.step == 3 and not bam.buf)

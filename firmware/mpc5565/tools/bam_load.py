@@ -7,7 +7,8 @@ Uso (a ECU ja ligada em modo de boot serial, docs/bancada.md, etapa 3):
     bam_load.py can /dev/ttyUSB0 <cristal em Hz> imagem.bin      (adaptador CYD; ou can0, com SocketCAN)
 A taxa sai do cristal: na serial, cristal x 3 / 2500; no CAN, cristal / 40 (com SocketCAN, configurar antes).
 Serial e CYD exigem pyserial. So na bancada, com a E83 fora do carro.
-Saida: 0 = todos os bytes voltaram iguais no eco (nao prova que a imagem executou); 1 = falhou.
+Saida: 0 = todos os bytes voltaram iguais no eco e o protocolo parou de ecoar apos o ultimo byte
+(nao prova que a imagem executou nem que a Flash esta habilitada); 1 = falhou.
 """
 import argparse
 import os
@@ -19,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import can_port  # noqa: E402
 
 PASSWORD = bytes.fromhex("FEEDFACECAFEBEEF")   # senha publica do RM, tambem a de fabrica na Flash
+PROBE_BYTE = b"\xA5"
 LOAD_ADDR = 0x40000000
 MAX_IMAGE = 16 * 1024      # _load_max, mpc5565_e83_ram.ld
 FRAME = struct.Struct("=IB3x8s")
@@ -87,7 +89,17 @@ def check_image(image: bytes) -> None:
                         "Este programa so carrega imagens da SRAM (bancada, bam_flasher), nao o app")
 
 
-def load(link, image: bytes, xtal: int, clock=time.monotonic, progress=lambda done, total: None) -> None:
+def probe_overrun(link) -> None:
+    """Um byte extra depois dos N dados: o BAM deve parar de ecoar. Se ecoar o byte, o contador
+    de tamanho do protocolo pode estar corrompido (O'Flynn, ePrint 2020/937, 4.1). Outro retorno
+    nao e eco: e a propria imagem ja falando na serial/CAN."""
+    if link.exchange(3, PROBE_BYTE) == PROBE_BYTE:
+        raise LoadError("o chip ainda esperava dados depois dos N bytes do cabecalho (ecoou o byte extra): "
+                        "o contador de tamanho do BAM pode estar corrompido. " + REDO)
+
+
+def load(link, image: bytes, xtal: int, clock=time.monotonic, progress=lambda done, total: None,
+         probe=True) -> None:
     check_image(image)
     limit = watchdog_s(xtal) * WDT_MARGIN
 
@@ -116,6 +128,8 @@ def load(link, image: bytes, xtal: int, clock=time.monotonic, progress=lambda do
         raise LoadError(f"adaptador lento: a carga levaria {estimate:.0f} s e o watchdog do chip permite {limit:.0f} s com "
                         f"folga. Nenhum dado foi enviado. Num FTDI, baixar o latency_timer para 1 ms. {REDO}")
     send(3, image, lambda i: f"o chip parou de responder no byte {i} de {len(image)} (reinicio?). {REDO}")
+    if probe:
+        probe_overrun(link)
 
 
 def monitor(port, out=sys.stdout) -> None:
