@@ -1,0 +1,107 @@
+# Pesquisa externa — família MPC55xx / E83 (log, 2026-12-28)
+
+Busca na web para fechar lacunas do roteiro de bancada. **Nada testado em chip.**
+A maior parte do que se procurava já estava em [`bancada.md`](bancada.md); este log
+só registra o que a busca **confirmou contra fonte primária** e o que é **novo**.
+Onde este log e o `bancada.md` divergirem, o `bancada.md` é a decisão de trabalho.
+
+## 1. Confirmações contra fonte primária (NXP)
+
+- **SRAM da E83 = 80 KB; E78 = 128 KB.** Datasheets NXP: MPC5565 e MPC5567 têm
+  80 KB de SRAM e 2 MB de Flash; o MPC5566 (E78/E39) tem 128 KB de SRAM e 3 MB de
+  Flash. Isso **confirma** a conta do `E83_LOAD_ADDR`: `0x40014000` é o fim exclusivo
+  dos 80 KB da E83 (`0x40000000`+0x14000), mas é meio da SRAM no E78 — por isso
+  o endereço de carga do E78 não serve como padrão na E83.
+  Fonte: MPC5565FS / MPC5566FS / MPC5567FS (nxp.com, fact sheets).
+
+- **Protocolo BAM (CAN), confirmado pela nota NXP AN4674** ("Qorivva Boot Assist
+  Module Application", Rev 1, 06/2013), que é a fonte NXP do que o `bam_load.py` faz.
+  O eco é **byte a byte** (ESCI) ou **mensagem a mensagem** (CAN); o host confere o
+  eco antes de mandar o próximo. IDs CAN padrão (frame standard):
+  | ID host→BAM | ID BAM→host (eco) | conteúdo |
+  |---|---|---|
+  | `0x11` | `0x01` | senha (8 bytes) |
+  | `0x12` | `0x02` | endereço de início (32 bits) + tamanho (32 bits) |
+  | `0x13` | `0x03` | dados (blocos de 8 bytes) |
+  | `0x00` | (sem eco) | sincronização, só no autobaud |
+  - **Bit VLE:** é o **MSB do campo Data Size**. MSB=1 → imagem VLE; MSB=0 → BookE.
+    Casa com a errata e224 e com a nossa imagem BookE (VLE=0).
+  - Senha: 8 bytes, comparada com a senha da **shadow flash** (de fábrica) ou com a
+    **pública embutida no BAM** (`0xFEEDFACECAFEBEEF`), conforme o bit de fonte da
+    senha. Confirma o `bancada.md` §caminho B.
+
+- **Pinos de boot (confirmação parcial).** AN NXP: `PLLCFG[0:1]` e `BOOTCFG[0:1]` são
+  travados internamente 4 clocks antes de `RSTOUT` subir, **se `RSTCFG` estiver
+  asserido**; sem isso, boot interno é o padrão. `BOOTCFG = 0b01` seleciona boot
+  serial FlexCAN/eSCI. Se boot interno/externo for escolhido mas não houver RCHW
+  válido, cai em download serial. Casa com `bancada.md` (RSTCFG=0, BOOTCFG[1]=1,
+  PLLCFG[1]=0) e com a errata e2279 (segurar RXD_A da eSCI A alto no boot por CAN).
+
+## 2. Novo — manual Dimsport da E83 (via ecutools.vn)
+
+"DELCO E83 IROM MPC5565 BAM GM" (DIMSPORT New Trasdata, plugin 1729). Pontos novos:
+
+- A E83 é tratada como **IROM (ROM interna) por BAM** — mesma via de bancada que
+  presumimos. Conexão **direta na placa** pelo cabo F32GN037C/D:
+  `+12V` (vermelho), `GND` (preto), `CAN-L` (verde), `CAN-H` (branco),
+  **`BOOT` (cinza)**, **`CNF1` (azul)**. "Ligar BOOT e CNF1 aos fios cinza e azul."
+  → `CNF1` é um pino de config de boot (BOOTCFG). Confirma, por outra fonte comercial,
+  os pinos que o `bancada.md` já cita de terceiros (RSTCFG/PLLCFG1/BOOTCFG1 + 200 Ω).
+- **Importante:** a ferramenta exige uma **senha obtida antes por uma operação "ID"**
+  (campo "System type"/"Unique identification number" do arquivo gerado). Ou seja: a
+  Flash da E83 **é censurada com senha de fábrica da GM**, e ferramentas comerciais
+  **recuperam essa senha por unidade** (operação de ID), não por força bruta nem pela
+  pública. Isso refina o §caminho B do `bancada.md`: o caso "senha recusada" não é
+  necessariamente beco sem saída comercial — há um caminho de ID que lê/deriva a
+  senha por ECU; **como ele funciona não está no manual** (só o resultado). Para a
+  nossa placa viva, a sequência honesta segue a do `bancada.md`.
+
+## 3. Novo — tabela família GM → MCU (I/O Terminal)
+
+Referência cruzada de ferramenta comercial (ioterminal.com), útil para orientação.
+Todas listadas como "FLASH R/W, CAN (OBD) / BOOTPIN RECOVERY" salvo nota:
+
+| ECU | MCU | ECU | MCU |
+|---|---|---|---|
+| E83 | **MPC5565** | E92 | MPC5674 |
+| E87 | MPC5565 | E98 | MPC5674 |
+| E78 | MPC5566 | E80 | MPC5676 |
+| E39 | MPC5566 | E82 | MPC5676 |
+| E39A | MPC5566 | E84 (Bosch) | MPC5676 |
+
+(ECUs antigas com Flash externa, fora da família e200/BAM: E37 M58BW016, E38
+AM29BDD160, E67 S29CD016 — só CAN/OBD, sem bootpin.)
+Leitura: a E83 está no **mesmo regime de bancada** que E78/E92 (BAM + bootpin + CAN),
+e a via Flash-R/W-por-CAN(OBD) que estamos implementando (`obd_backup.py`) é a mesma
+que o mercado usa nessas ECUs. A E83 **não aparece** nos repositórios de comunidade
+(FL0WL0W/WiCAN issue #9 é só um placeholder "MPC5565", sem dados): os buracos
+(expõe o carregador? seed/key? `E83_LOAD_ADDR`?) só fecham na placa física.
+
+## 4. Para o projeto gpec2a_re (E92/GPEC2A = MPC5674F)
+
+Colhido de passagem; detalhe em [`../../gpec2a_re/docs/`](../../gpec2a_re/) se for usado lá:
+- Censura do MPC5674F: **palavra de controle em `0x00FFFDE0`** (padrão
+  `0x55AA55AA 0x55AA55AA` = não censurado); **senha de 8 bytes em `0xFFFDD8`–`0xFFFDDF`**.
+- A senha de serial boot destrava **só em serial/external boot, não por JTAG** (vários
+  relatos NXP/PEmicro em MPC55xx).
+- **Aviso duro:** chip censurado **sem** código de recovery pré-gravado na Flash
+  interna é **irrecuperável** sem trocar o chip (AN3787 + fórum NXP). Vale para
+  qualquer escrita em shadow block na família.
+- E92/GPEC2A em projetos GPL de terceiros: kernel em RAM carregado em `0x40010000`.
+
+## 5. Esclarecimento de nomenclatura (SPC/MPC)
+
+- **spc55xx** = rebadge NXP legado da linha **MPC55xx** (ex.: SPC5553 = MPC5553,
+  SPC5514 = e200z0/z1). Mesma família da E83/E78.
+- **ST SPC56/SPC58** é a linha de desenvolvimento conjunto Freescale+ST (Power
+  Architecture e200 com VLE). SPC563M = e200z335 (powertrain, VLE); a classe SPC564A
+  é da geração do MPC5674F. Não misturar datasheets/erratas das duas marcas.
+
+## Fontes
+- NXP fact sheets MPC5565/MPC5566/MPC5567; datasheet MPC5565.
+- NXP AN4674 "Qorivva Boot Assist Module Application" (Rev 1, 06/2013).
+- NXP AN3787 "Preventing Device Lockout via Censorship on MPC55xx/MPC563x"; fóruns NXP/PEmicro sobre uncensor do MPC5674F.
+- DIMSPORT "DELCO E83 IROM MPC5565 BAM GM" (via ecutools.vn).
+- ioterminal.com (tabela família→MCU).
+- github.com/FL0WL0W/WiCAN-ECU-Flasher issue #9 (placeholder E83).
+- Errata MPC5565ACE REVA (já em [`errata_mpc5565.md`](errata_mpc5565.md)).
