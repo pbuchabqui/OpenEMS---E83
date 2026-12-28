@@ -87,7 +87,12 @@ Passa (caminho B) se o `le_flash.py` terminar com "completo" (saída 0): duas le
 
 ### 2.3 Se A e B falharem os dois
 
-Resta ler só o que a própria GM expõe pelo serviço de diagnóstico CAN (UDS `$22`/`$23`, atrás do seed/key — ver pesquisa à parte, fora deste repositório). Isso normalmente devolve blocos de calibração, não o *bootloader* nem o sistema operacional da central: **não é um substituto do dump completo**, só um último recurso parcial. Se chegar a esse ponto, decidir com calma se vale apagar sem backup completo (perda permanente do firmware original) ou parar o projeto nesse módulo.
+Dois recursos pela tomada de diagnóstico CAN, os dois atrás do seed/key e com o firmware da GM intacto (pesquisa à parte, fora deste repositório):
+
+- **Leitura simples** (UDS `$22`/`$23`): normalmente devolve só blocos de calibração, não o *bootloader* nem o sistema operacional. Último recurso parcial, **não substitui o dump completo**.
+- **Carregador de fábrica + leitor na RAM** (em estudo, não confirmado): se a E83 expuser o carregador GMLAN de programação pela CAN, dá para subir o nosso próprio leitor para a SRAM e lê-lo rodar no núcleo, devolvendo a Flash inteira pela CAN. Como a leitura é feita pelo núcleo, **contorna a senha de censura** que barra os caminhos A/B — pode ser melhor que o BAM para o backup. Depende de a E83 expor esse carregador e do seed/key de diagnóstico; nada testado. Base: um projeto GPL para a E78 (ECU irmã) faz exatamente isso.
+
+Se nem isso resolver, decidir com calma se vale apagar sem backup completo (perda permanente do firmware original) ou parar o projeto nesse módulo.
 
 ### Depois de qualquer um dos dois caminhos
 
