@@ -16,7 +16,7 @@
  *    A 80 MHz com prescaler 1: TCR1 = 40 MHz (25 ns/tick). O contador de 24 bits
  *    da a volta em 0,42 s: o maior tempo programavel (timeout, dwell) e bem menor.
  *    Se mudar o clock (112/132 MHz), mude SYS_FREQ_HZ e confira os limites.
- * ============================================================================ */
+ * ========================================================================== */
 #define SYS_FREQ_HZ           80000000UL
 E83_STATIC_ASSERT(SYS_FREQ_HZ == (E83_FSYS_HZ), "SYS_FREQ_HZ do eTPU difere de E83_FSYS_HZ do FMPLL (clock.h)");
 #define TCR1_PRESCALER        1UL
@@ -36,6 +36,9 @@ E83_STATIC_ASSERT(SYS_FREQ_HZ == (E83_FSYS_HZ), "SYS_FREQ_HZ do eTPU difere de E
 
 #define TEETH_TILL_GAP        58
 #define TEETH_IN_GAP          2
+/* e644 (MISSCNT / antiga 2477): com TEETH_IN_GAP==2 (60-2) a condicao tipica da errata
+ * (escritas nao-nulas sequenciais de MISSCNT em dentes fisicos) nao se aplica. Se mudar
+ * a roda, rever a imagem eTPU e ERRATA_2477. Validar na bancada 1 volta de TCR2 por volta. */
 #define TEETH_PER_CYCLE       120                                      /* 720 graus */
 #define TCR2_TICKS_PER_TOOTH  100
 #define TCR2_TICKS_PER_CYCLE  (TEETH_PER_CYCLE * TCR2_TICKS_PER_TOOTH)  /* 12000 = 720 graus */
@@ -57,7 +60,7 @@ E83_STATIC_ASSERT(SYS_FREQ_HZ == (E83_FSYS_HZ), "SYS_FREQ_HZ do eTPU difere de E
  *       30 -> CFIFO0 (TSEL0 = 0b01). O canal TEM pino fisico: confira o que o pad
  *       aciona na E83 antes de ligar um PWM de 50 % nele.
  *    Os demais sao provisorios ate a matriz de continuidade (Fase 1.4).
- * ============================================================================ */
+ * ========================================================================== */
 #define ETPU_CH_CRANK     0
 #define ETPU_CH_CAM       1
 
