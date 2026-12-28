@@ -97,6 +97,48 @@ Colhido de passagem; detalhe em [`../../gpec2a_re/docs/`](../../gpec2a_re/) se f
   Architecture e200 com VLE). SPC563M = e200z335 (powertrain, VLE); a classe SPC564A
   é da geração do MPC5674F. Não misturar datasheets/erratas das duas marcas.
 
+## 6. Pinos reais do boot serial (MPC5565RM Rev 1.0, lido local)
+
+Resolve os nomes "BOOT"/"CNF1" da Dimsport em sinais do MPC5565. Ball = (416 BGA / 324 BGA).
+
+Modo de boot (Tabela 6-138): `BOOTCFG=0b00` flash interna · **`0b01` FlexCAN/eSCI (serial/BAM)** ·
+`0b10`/`0b11` memória externa. O `BOOTCFG` só é amostrado se `RSTCFG` estiver **asserido** no reset.
+
+| Sinal (mux) | GPIO | Ball 416/324 | Estado em repouso | Para boot serial |
+|---|---|---|---|---|
+| `RSTCFG` | GPIO210 | **P22 / Y28** | pull-up fraco → **negado** | **forçar BAIXO** (habilita amostragem de BOOTCFG/PLLCFG) |
+| `BOOTCFG[0]`/IRQ2 | GPIO211 | U21 / AB26 | pull-down → 0 | deixar 0 |
+| `BOOTCFG[1]`/IRQ3 | GPIO212 | **T20 / AB24** | pull-down → 0 | **forçar ALTO** → BOOTCFG=0b01 |
+| `PLLCFG[1]`/IRQ5/SOUTD | GPIO209 | U20 / AA26 | pull-up | ref. a cristal: fica por conta da placa |
+| `CNTXA`/TXDA | GPIO83 | Y17 / AF22 | — (VDDEH4) | CAN-H/L via transceptor (FlexCAN A) |
+| `CNRXA`/RXDA | GPIO84 | AA18 / AG22 | — (VDDEH4) | idem; e2279: segurar RXD da eSCI A alto |
+| `RESET` / `RSTOUT` | — | R22/AA27 · P21/W26 | — | reset de entrada / saída |
+
+**Mapa Dimsport → MPC5565 (inferência forte, a confirmar com multímetro na placa):**
+- **`CNF1` (fio azul) = `RSTCFG` (GPIO210, P22/Y28)** — "config enable": puxa baixo para o chip amostrar BOOTCFG.
+- **`BOOT` (fio cinza) = `BOOTCFG[1]` (GPIO212, T20/AB24)** — puxa alto → `BOOTCFG=0b01` = boot serial.
+- Só dois fios de config porque os **resistores da própria placa GM** já fixam `BOOTCFG[0]=0` e o `PLLCFG`
+  (cristal presente). Em repouso o chip parte em flash interna; os dois fios o desviam para o BAM por CAN.
+- CAN-H/CAN-L vão ao transceptor ligado em `CNTXA`/`CNRXA` (GPIO83/84). +12V/GND alimentam a placa.
+
+Isso **confirma e dá número de ball** à pista de terceiros já citada em `bancada.md` (RSTCFG/BOOTCFG1/PLLCFG1
++ 200 Ω): o resistor de 200 Ω da Dimsport é série/pull no fio de boot, não um pino à parte.
+
+## 7. Operação "ID" da Dimsport (como a senha é obtida)
+
+A busca esclareceu o fluxo comercial (manual Dimsport E83/E78 + patente do esquema de senha GM):
+- A ferramenta roda uma **operação de ID** que **lê um identificador da unidade** e o grava no campo
+  "System type" (Trasdata) / "Unique identification number" (Genius) do arquivo de texto gerado.
+- A senha de 64 bits **não é calculada no chip nem derivada do ID por fórmula pública**: o esquema GM é
+  "o fabricante mantém a lista de todas as senhas em uso e os números de identificação correspondentes"
+  (patente US5606315). Ou seja, a Dimsport **consulta um banco de senhas por unidade no backend dela**,
+  casando o ID lido → senha de fábrica daquela ECU. O "como" (de onde vem a lista) não está no manual.
+- **Consequência para nós:** não dá para reproduzir o caminho "ID" sem o banco da Dimsport. Permanecem
+  viáveis só os caminhos que **não dependem da senha de fábrica**: (a) senha **pública** pelo BAM se a
+  unidade estiver não censurada (`0x00FF_FDE2 = 0x55AA`); (b) o **leitor próprio na SRAM pelo carregador
+  GMLAN de fábrica**, que lê a Flash pelo núcleo e **contorna a censura** (nosso `obd_backup.py`), se a E83
+  expuser esse carregador. A operação "ID" não abre atalho novo para nós — reforça o plano do `bancada.md`.
+
 ## Fontes
 - NXP fact sheets MPC5565/MPC5566/MPC5567; datasheet MPC5565.
 - NXP AN4674 "Qorivva Boot Assist Module Application" (Rev 1, 06/2013).
