@@ -2,6 +2,7 @@
  * FLASH_BIUCR fica no valor do reset, de proposito: os wait states mais lentos valem em qualquer clock. */
 #include "byte_link.h"
 #include "clock.h"
+#include "errata_workarounds.h"  /* e605/e2181 static asserts */
 #include "intc.h"
 #include "leitor.h"
 #include "watchdog.h"
