@@ -101,7 +101,7 @@ O plano cobre: backup / censura / JTAG, mapeamento de pinos, startup (RCHW, TLB,
 5. [x] HAL do FMPLL (80 MHz) e do `FLASH_BIUCR`, com a escrita rodando da SRAM
 6. [ ] Mapeamento completo de pinos da placa E83
 7. [ ] Medição do cristal (`E83_XTAL_HZ`, obrigatório no build) e da grade de velocidade do chip
-8. [ ] Confirmação de censura / backup via BAM ou software GM
+8. [ ] Confirmação de censura / backup via BAM (bancada) ou pela OBD (carregador de fábrica GMLAN + leitor na RAM). Ferramentas do PC e simuladores prontos em `firmware/mpc5565/tools/` (ver [docs/STRUCTURE.md](docs/STRUCTURE.md) e [bancada](docs/bancada.md) 2.3); nada rodado em ECU real
 9. [x] INTC (handlers registrados em tempo de execução) e base de tempo (tick pelo decrementer, `millis()`/`micros()`)
 10. [ ] SIU e eQADC (depois da matriz de pinos)
 11. [x] Teste de link da lógica de motor do OpenEMS na E83 (`firmware/openems_link/`, stubs no lugar da HAL; não executável)
