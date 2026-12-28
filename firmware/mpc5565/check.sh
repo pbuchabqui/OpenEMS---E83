@@ -422,6 +422,12 @@ fi
 c++ -std=c++17 -O2 -Wall -Wextra -Werror ../adaptador_can_cyd/sim_cyd.cpp -o "$OUT/sim_cyd" \
     && timeout 60 python3 tools/test_can_port.py "$OUT/sim_cyd" || bad "test_can_port (adaptador CYD)"
 
+# 13a. Camada de diagnostico do PC (ISO-TP, UDS, programacao GMLAN) contra o simulador de ECU. So Python,
+#      sem binario e sem hardware; seed/key de teste (nao o da GM, que fica fora do repo).
+timeout 60 python3 tools/test_isotp.py || bad "test_isotp"
+timeout 60 python3 tools/test_uds.py || bad "test_uds"
+timeout 60 python3 tools/test_gm_prog.py || bad "test_gm_prog"
+
 # Recusas do ../build_e83.sh (imagens de gravar), cada uma pelo motivo certo e antes de compilar. O ultimo campo e o
 # trecho esperado da mensagem; os cristais validos param so na falta do OPENEMS_DIR.
 recusa() {
