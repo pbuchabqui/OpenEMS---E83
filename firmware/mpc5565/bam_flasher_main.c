@@ -2,6 +2,7 @@
 #include "bam_flasher.h"
 #include "byte_link.h"
 #include "clock.h"
+#include "errata_workarounds.h"  /* e605/e2181 static asserts */
 #include "flash_biu.h"
 #include "intc.h"
 #include "watchdog.h"
