@@ -428,6 +428,7 @@ timeout 60 python3 tools/test_isotp.py || bad "test_isotp"
 timeout 60 python3 tools/test_uds.py || bad "test_uds"
 timeout 60 python3 tools/test_gm_prog.py || bad "test_gm_prog"
 timeout 60 python3 tools/test_obd_backup.py || bad "test_obd_backup"
+timeout 60 python3 tools/test_obd_probe.py || bad "test_obd_probe"
 
 # Recusas do ../build_e83.sh (imagens de gravar), cada uma pelo motivo certo e antes de compilar. O ultimo campo e o
 # trecho esperado da mensagem; os cristais validos param so na falta do OPENEMS_DIR.
