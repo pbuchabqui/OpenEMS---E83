@@ -53,6 +53,7 @@ class Uds:
         tolerate_no_response: se nada vier (servicos GM A5 que podem nao responder), devolve None em vez de erro."""
         self.tp.send(bytes([sid]) + data)
         pending = 0
+        ignored = 0
         while True:
             try:
                 resp = self.tp.recv(self.pending_timeout if pending else self.timeout)
@@ -70,8 +71,11 @@ class Uds:
                 raise NegativeResponse(sid, nrc)
             if resp[0] == (sid + 0x40) & 0xFF:
                 return resp[1:]
-            # resposta de outro servico (eco atrasado): ignora e espera a certa
-            continue
+            # resposta de outro servico (eco atrasado ou quadro de outro modulo no barramento): ignora, com teto
+            # para nao girar sem fim se houver transito constante que nao e a nossa resposta.
+            ignored += 1
+            if ignored > self.max_pending:
+                raise UdsError("respostas fora de contexto demais para o servico 0x%02X" % sid)
 
     # --- atalhos ---
 

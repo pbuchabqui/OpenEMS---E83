@@ -55,8 +55,10 @@ def upload_kernel(uds: Uds, image: bytes, load_addr: int = KERNEL_LOAD_ADDR, chu
 
 
 def execute(uds: Uds, entry: int = KERNEL_LOAD_ADDR) -> None:
-    """Passa o controle para o codigo carregado (0x36 80 <entry:4>)."""
-    uds.request(0x36, b"\x80" + struct.pack(">I", entry))
+    """Passa o controle para o codigo carregado (0x36 80 <entry:4>). O carregador de fabrica pode saltar sem
+    responder ao UDS: a prontidao se confirma na fase 2, quando o nosso leitor comeca a responder. Por isso tolera
+    a falta de resposta; um 7F explicito (entry recusado) ainda e erro."""
+    uds.request(0x36, b"\x80" + struct.pack(">I", entry), tolerate_no_response=True)
 
 
 def load_and_run(uds: Uds, image: bytes, key_fn, load_addr: int = KERNEL_LOAD_ADDR) -> None:
