@@ -8,8 +8,13 @@ o de verdade fica fora deste repositorio. Serve so para exercitar o fluxo.
 import queue
 import struct
 import threading
+import time
+import zlib
 
 from isotp import FRAME, IsoTp, IsoTpTimeout
+
+CMD_ID = 0x6F0   # protocolo do leitor (boot_can_update), fase 2
+RSP_ID = 0x6F1
 
 
 class _LoopLink:
@@ -44,8 +49,10 @@ def fake_key(seed: bytes) -> bytes:
 
 
 class EcuSim(threading.Thread):
-    def __init__(self, link, *, seed=b"\x12\x34", delay_once=False, pending_once=False, no_a5=True):
+    def __init__(self, link, *, seed=b"\x12\x34", delay_once=False, pending_once=False, no_a5=True,
+                 regions=None, midr=0x55650000, rsr=0, ccr=0, leitor_state=0):
         super().__init__(daemon=True)
+        self.link = link
         self.tp = IsoTp(link, tx_id=0x7E8, rx_id=0x7E0)
         self.seed = seed
         self.delay_once = delay_once      # primeira tentativa de seed responde 0x37
@@ -54,7 +61,12 @@ class EcuSim(threading.Thread):
         self.unlocked = False
         self.ram = {}                     # endereco -> byte, escrito pelo TransferData
         self.entry = None
+        self.started = False              # recebeu o execute (0x36 80)
         self.session = 1
+        # fase 2 (protocolo do leitor): so se regions for dado. Lista de (base, bytes) = a Flash de mentira.
+        self.regions = regions
+        self.midr, self.rsr, self.ccr, self.leitor_state = midr, rsr, ccr, leitor_state
+        self._rxbuf = b""
         self._stop = threading.Event()
 
     def stop(self):
@@ -69,6 +81,9 @@ class EcuSim(threading.Thread):
             resp = self._handle(req)
             if resp is not None:
                 self.tp.send(resp)
+            if self.started and self.regions is not None:
+                self._serve_leitor()      # o leitor assumiu o CAN: fase 2
+                return
 
     def _handle(self, req: bytes):
         sid, data = req[0], req[1:]
@@ -102,6 +117,7 @@ class EcuSim(threading.Thread):
         if sid == 0x36:
             if data[0] == 0x80:
                 self.entry = struct.unpack(">I", data[1:5])[0]
+                self.started = True
                 return bytes([0x76, 0x80])
             if self.pending_once:
                 self.pending_once = False
@@ -119,3 +135,55 @@ class EcuSim(threading.Thread):
             return b""
         lo, hi = min(self.ram), max(self.ram)
         return bytes(self.ram.get(a, 0) for a in range(lo, hi + 1))
+
+    # --- fase 2: protocolo do leitor (leitor.h), enquadramento do boot_can_update invertido ---
+
+    def _dev_send(self, data: bytes) -> None:
+        for i in range(0, len(data), 8):
+            part = data[i:i + 8]
+            self.link.send(FRAME.pack(RSP_ID, len(part), part))
+
+    def _dev_recv(self, n: int, deadline: float) -> bytes:
+        while len(self._rxbuf) < n:
+            if time.monotonic() > deadline:
+                raise TimeoutError
+            self.link.settimeout(max(0.0, deadline - time.monotonic()))
+            try:
+                raw = self.link.recv(16)
+            except (TimeoutError, OSError):
+                raise TimeoutError
+            can_id, dlc, body = FRAME.unpack(raw[:FRAME.size])
+            if can_id == CMD_ID and dlc:
+                self._rxbuf += body[:dlc]
+        out, self._rxbuf = self._rxbuf[:n], self._rxbuf[n:]
+        return out
+
+    def _region_bytes(self, addr: int, ln: int):
+        for base, data in self.regions:
+            if base <= addr and addr + ln <= base + len(data):
+                return data[addr - base:addr - base + ln]
+        return None
+
+    def _serve_leitor(self) -> None:
+        while not self._stop.is_set():
+            try:
+                c = self._dev_recv(1, time.monotonic() + 0.2)
+            except TimeoutError:
+                continue
+            if c == b"S":
+                self._dev_send(b"K")
+            elif c == b"I":
+                body = struct.pack("<IIII", self.midr, self.rsr, self.ccr, self.leitor_state)
+                self._dev_send(b"K" + body + struct.pack("<I", zlib.crc32(body)))
+            elif c == b"R":
+                head = self._dev_recv(12, time.monotonic() + 1.0)
+                addr, ln = struct.unpack("<II", head[:8])
+                crc = struct.unpack("<I", head[8:12])[0]
+                data = self._region_bytes(addr, ln)
+                if crc != zlib.crc32(head[:8]) or data is None or ln % 8 or ln > 1024:
+                    self._dev_send(b"F")
+                    continue
+                payload = head[:8] + data + bytes((ln // 8 + 7) // 8)   # mapa de ECC: tudo bom
+                self._dev_send(b"K" + payload + struct.pack("<I", zlib.crc32(payload)))
+            else:
+                self._dev_send(b"F")

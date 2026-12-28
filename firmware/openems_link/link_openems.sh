@@ -325,6 +325,19 @@ else
     bad "build_leitor.sh (CAN): $(grep -m3 -E 'error|ASSERT|overflow' "$OUT/leitor.log" | tr '\n' ' ')"
 fi
 
+# Mesmo leitor, religado para o caminho OBD (subido pelo carregador de fabrica, nao pelo BAM). Endereco de carga
+# so um placeholder aqui: na E83 vem do carregador (docs/bancada.md). So confere que compila, cabe e nao grava.
+if OPENEMS_COMMIT="$COMMIT" E83_XTAL_HZ=$XTAL E83_LOAD_ADDR=0x40008000 CAN_PADS=1 BUILD_DIR="$OUT/leitor_obd" \
+        "$MPC/build_leitor_obd.sh" > "$OUT/leitor_obd.log" 2>&1; then
+    elf="$OUT/leitor_obd/leitor_obd/e83_leitor_obd.elf"
+    audit_boot "leitor OBD (CAN)" "$elf"
+    grava=$("${NM:-powerpc-linux-gnu-nm}" "$elf" | awk '$3 ~ /flasher|nvm_port|flash_biu|flash_blocks/ { print $3 }')
+    [ -z "$grava" ] || bad "leitor OBD: codigo que grava na imagem de leitura: $grava"
+    echo "link-openems: leitor OBD (CAN, carga 0x40008000 placeholder): $(stat -c %s "${elf%.elf}.bin") B"
+else
+    bad "build_leitor_obd.sh (CAN): $(grep -m3 -E 'error|ASSERT|overflow' "$OUT/leitor_obd.log" | tr '\n' ' ')"
+fi
+
 # Imagem de gravacao com o CAN e a serial, a maior das que o BAM carrega.
 if OPENEMS_COMMIT="$COMMIT" E83_XTAL_HZ=$XTAL CAN_PADS=1 UART_PADS=1 WRITE_VERIFIED=1 ERASE_VERIFIED=1 BUILD_DIR="$OUT/gravador" \
         "$MPC/build_bam_flasher.sh" > "$OUT/gravador.log" 2>&1; then

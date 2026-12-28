@@ -1,0 +1,80 @@
+/* MPC5565: imagem de LEITURA (leitor.h) para o caminho OBD, carregada na SRAM pelo carregador de fabrica GMLAN e
+   executada por ele (gm_prog.py / obd_backup.py). NAO executada em chip. Igual a mpc5565_e83_ram.ld (BAM), mas o
+   endereco de carga vem de fora: o carregador da E83 salta para onde subiu a imagem, e esse endereco ainda NAO foi
+   confirmado (0x40014000 e do E78/MPC5566, 128 KB; a E83 tem 80 KB). Pre-processar com cpp passando E83_LOAD_ADDR.
+   Montar o crt0.S com -DE83_RAM_BOOT (mesma partida de salto-para-a-RAM, sem RCHW). */
+#ifndef E83_LOAD_ADDR
+#error "defina E83_LOAD_ADDR: o endereco onde o carregador de fabrica da E83 sobe e executa a imagem"
+#endif
+#ifndef E83_SRAM_END
+#define E83_SRAM_END 0x40014000   /* 0x40000000 + 80 KB: fim da SRAM da E83 (medido no projeto) */
+#endif
+ENTRY(_start)
+
+MEMORY
+{
+    RAM (rwx) : ORIGIN = E83_LOAD_ADDR, LENGTH = E83_SRAM_END - E83_LOAD_ADDR
+}
+
+_stack_size = 8K;
+_stack_top = ORIGIN(RAM) + LENGTH(RAM);
+
+/* Teto da imagem. Sem a janela de watchdog do BAM aqui (o upload vai em blocos com eco por bloco), entao o limite e
+   so a SRAM acima do endereco de carga, menos a pilha. 40 KB cobre o leitor com folga. */
+_load_max = 40K;
+
+SECTIONS
+{
+    . = ORIGIN(RAM);
+    .boot : { KEEP(*(.text.boot)) } > RAM
+    .vectors ALIGN(16) : { KEEP(*(.vectors)) } > RAM
+    .text ALIGN(16) : { *(.text.trap) *(.text .text.*) } > RAM
+    .rodata ALIGN(16) : { *(.rodata .rodata.* .sdata2 .sdata2.*) } > RAM
+    .init_array ALIGN(4) :
+    {
+        __init_array_start = .;
+        KEEP(*(.init_array))
+        KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*)))
+        __init_array_end = .;
+    } > RAM
+
+    .data ALIGN(8) :
+    {
+        _sdata = .;
+        . = ALIGN(2048);
+        KEEP(*(.isr_table_ram))
+        *(.ramfunc .ramfunc.*)
+        *(.data .data.* .sdata .sdata.*)
+        . = ALIGN(8);
+        _edata = .;
+        . = ALIGN(128);
+        __image_end = .;
+    } > RAM
+    _sidata = LOADADDR(.data);
+
+    .bss (NOLOAD) : ALIGN(8)
+    {
+        _sbss = .;
+        *(.bss .bss.* .sbss .sbss.* COMMON)
+        . = ALIGN(8);
+        _ebss = .;
+    } > RAM
+
+    .glink     : { *(.glink) }     > RAM
+    .iplt      : { *(.iplt) }      > RAM
+    .branch_lt : { *(.branch_lt) } > RAM
+    .rela.dyn  : { *(.rela.iplt) *(.rela.*) } > RAM
+    ASSERT(SIZEOF(.glink) == 0 && SIZEOF(.iplt) == 0 && SIZEOF(.branch_lt) == 0 && SIZEOF(.rela.dyn) == 0,
+           "secoes de PLT/stub/relocacao dinamica nao vazias")
+
+    __ecc_start = __image_end;
+    __ecc_end = ORIGIN(RAM) + LENGTH(RAM);
+
+    ASSERT(_start == ORIGIN(RAM), "_start fora do endereco de carga (o carregador salta para ele)")
+    ASSERT(__ecc_start % 128 == 0, "fim da imagem fora de multiplo de 128")
+    ASSERT(__image_end - ORIGIN(RAM) <= _load_max, "imagem maior que o teto de carga")
+    ASSERT((e83_vectors >> 16) == ((e83_vectors_end - 1) >> 16), "vetores atravessam 64 KB")
+    ASSERT((e83_isr_table & 0x7FF) == 0, "tabela do INTC fora do alinhamento de 2 KB")
+    ASSERT(_ebss <= _stack_top - _stack_size, "RAM: imagem + .bss invadem a pilha")
+    /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) *(.gnu*) *(.PPC.EMB.apuinfo) }
+}

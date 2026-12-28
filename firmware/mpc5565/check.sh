@@ -427,6 +427,7 @@ c++ -std=c++17 -O2 -Wall -Wextra -Werror ../adaptador_can_cyd/sim_cyd.cpp -o "$O
 timeout 60 python3 tools/test_isotp.py || bad "test_isotp"
 timeout 60 python3 tools/test_uds.py || bad "test_uds"
 timeout 60 python3 tools/test_gm_prog.py || bad "test_gm_prog"
+timeout 60 python3 tools/test_obd_backup.py || bad "test_obd_backup"
 
 # Recusas do ../build_e83.sh (imagens de gravar), cada uma pelo motivo certo e antes de compilar. O ultimo campo e o
 # trecho esperado da mensagem; os cristais validos param so na falta do OPENEMS_DIR.
